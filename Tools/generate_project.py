@@ -74,10 +74,22 @@ def fetch_ci_identity():
     if token:
         headers['Authorization'] = f'Bearer {token}'
     repository = os.environ.get('GITHUB_REPOSITORY', '')
-    request = urllib.request.Request(f'https://api.github.com/repos/{repository}/releases/latest', headers=headers)
-    with urllib.request.urlopen(request, timeout=60) as response:
-        release = json.load(response)
-    urls = [asset['browser_download_url'] for asset in release.get('assets', []) if asset['name'].endswith('.ipa')]
+    # fork 刚建时本仓库还没有 Release，取不到 MFi 身份会直接失败。
+    # 先试本仓库，取不到就回落到上游 YouNai-012/CarWithin 的最新 Release
+    # （MFi 身份三件套各家 CarWithin 构建通用，从公开 Release 取回不入库）。
+    urls = []
+    for repo in dict.fromkeys([repository, 'YouNai-012/CarWithin']):
+        if not repo:
+            continue
+        request = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases/latest', headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                release = json.load(response)
+        except Exception:
+            continue
+        urls = [asset['browser_download_url'] for asset in release.get('assets', []) if asset['name'].endswith('.ipa')]
+        if urls:
+            break
     if not urls:
         raise SystemExit(f'{repository} 最新 Release 中没有 IPA，无法提取 MFi 身份；请在 App/BundledIdentity 放入身份文件后重新构建。')
     with urllib.request.urlopen(urls[0], timeout=300) as response:
