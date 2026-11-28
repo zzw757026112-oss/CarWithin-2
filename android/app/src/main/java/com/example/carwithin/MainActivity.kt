@@ -43,6 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.carwithin.ui.theme.CarWithinTheme
+import com.example.carwithin.ninebot.NinebotBleClient
+import com.example.carwithin.ninebot.NinebotCredentialStore
+import com.example.carwithin.ninebot.NinebotScreen
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -100,6 +103,8 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
+    private lateinit var ninebotClient: NinebotBleClient
+    private lateinit var ninebotCredentialStore: NinebotCredentialStore
     private var bound = false
     private var resumed by mutableStateOf(false)
     private val connection = object : ServiceConnection {
@@ -120,6 +125,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
+        ninebotClient = NinebotBleClient(applicationContext)
+        ninebotCredentialStore = NinebotCredentialStore(applicationContext)
         setContent { CarWithinTheme { Interface() } }
     }
 
@@ -133,7 +140,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, OUTPUT, ABOUT, HISTORY, DIAGNOSTICS, FULLSCREEN }
+    private enum class Page { HOME, SETTINGS, OUTPUT, ABOUT, HISTORY, DIAGNOSTICS, NINEBOT, FULLSCREEN }
 
     @Composable
     private fun Interface() {
@@ -147,7 +154,7 @@ class MainActivity : ComponentActivity() {
             Page.HOME -> 0
             Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
             Page.SETTINGS, Page.FULLSCREEN -> 1
-            Page.ABOUT, Page.DIAGNOSTICS -> 2
+            Page.ABOUT, Page.DIAGNOSTICS, Page.NINEBOT -> 2
             Page.HISTORY -> 3
         }
         var automatic by remember {
@@ -198,6 +205,7 @@ class MainActivity : ComponentActivity() {
         fun back() {
             page = when (page) {
                 Page.ABOUT, Page.DIAGNOSTICS -> Page.SETTINGS
+                Page.NINEBOT -> Page.SETTINGS
                 Page.HISTORY -> Page.ABOUT
                 Page.OUTPUT -> outputParent
                 else -> Page.HOME
@@ -228,6 +236,7 @@ class MainActivity : ComponentActivity() {
                             Page.ABOUT -> "关于"
                             Page.HISTORY -> "版本记录"
                             Page.DIAGNOSTICS -> "诊断与实验"
+                            Page.NINEBOT -> "九号蓝牙"
                             Page.FULLSCREEN -> "CarLife"
                         }
                         Text(
@@ -305,6 +314,9 @@ class MainActivity : ComponentActivity() {
                                         })
                                     })
                                 }
+                                Group("九号蓝牙") {
+                                    Setting(Icons.Outlined.Settings, Indigo, "连接车辆", "只读遥测") { page = Page.NINEBOT }
+                                }
                                 Group("支持") {
                                     Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "抖音", external = true) { open("https://v.douyin.com/x64M2NbYj0A/") }
                                     Rule()
@@ -317,6 +329,7 @@ class MainActivity : ComponentActivity() {
                                     Setting(Icons.Outlined.Info, Blue, "关于", BuildConfig.VERSION_NAME) { page = Page.ABOUT }
                                 }
                             }
+                            Page.NINEBOT -> NinebotScreen(ninebotClient, ninebotCredentialStore) { page = Page.SETTINGS }
                             Page.ABOUT -> {
                                 Group {
                                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -569,6 +582,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (bound) unbindService(connection)
+        if (::ninebotClient.isInitialized) ninebotClient.close()
         super.onDestroy()
     }
 
