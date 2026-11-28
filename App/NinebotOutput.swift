@@ -30,9 +30,11 @@ final class NinebotOutput {
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, mode: Mode, onState: @escaping (String) -> Void,
-               onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+               onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void,
+               onControlDatagram: ((Data) -> Void)? = nil) {
         stop()
-        let next = Session(queue: queue, mode: mode, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+        let next = Session(queue: queue, mode: mode, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe,
+                           onControlDatagram: onControlDatagram)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
         queue.async {
@@ -62,6 +64,8 @@ final class NinebotOutput {
         let onState: (String) -> Void
         let onLog: (String) -> Void
         let requestKeyframe: () -> Void
+        /// 5013 控制通道上不属于心跳应答的报文，交给车把按键模块嗅探。
+        let onControlDatagram: ((Data) -> Void)?
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
@@ -105,13 +109,14 @@ final class NinebotOutput {
         }
 
         init(queue: DispatchQueue, mode: Mode, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
-             requestKeyframe: @escaping () -> Void) {
+             requestKeyframe: @escaping () -> Void, onControlDatagram: ((Data) -> Void)? = nil) {
             self.queue = queue
             self.mode = mode
             if mode == .fourThreeInch { counter = .max }
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
+            self.onControlDatagram = onControlDatagram
         }
 
         func start(_ local: String, _ target: String) {
@@ -232,6 +237,8 @@ final class NinebotOutput {
                             onLog(CWL("九号 4.3 寸收到 RTCP 回应 #{1}", [String(describing: reply)]))
                         }
                         lastReply = now
+                    } else {
+                        onControlDatagram?(response)
                     }
                 }
                 if let lastReply, now - lastReply < 4 {

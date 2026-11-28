@@ -61,6 +61,8 @@ final class NativeReceiver {
     var onZeehoState: ((String) -> Void)?
     private let ninebot = NinebotOutput()
     var onNinebotState: ((String) -> Void)?
+    /// 九号车把按键接收器（UDP 5014 + 5013 嗅探），只在九号模式下用。
+    private let handlebar = HandlebarKeyReceiver()
     var onMotorcycleState: ((String) -> Void)?
     private let motorcycle = MotorcycleOutput(name: "motorcycle")
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
@@ -181,10 +183,14 @@ final class NativeReceiver {
                 }
             }
             if let target = configuration.ninebotAddress {
+                self.handlebar.onControl = { [weak self] in self?.press($0) }
+                self.handlebar.onLog = { [weak self] in self?.log($0) }
+                self.handlebar.start()
                 self.ninebot.start(localAddress: configuration.address, targetAddress: target, mode: configuration.ninebotMode,
                     onState: { [weak self] in self?.onNinebotState?($0) },
                     onLog: { [weak self] in self?.log($0) },
-                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("九号解码恢复")) })
+                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("九号解码恢复")) },
+                    onControlDatagram: { [weak self] in self?.handlebar.sniff($0) })
             }
             if let target = configuration.tailingAddress {
                 self.tailing.onLog = { [weak self] in self?.log($0) }
@@ -401,6 +407,7 @@ final class NativeReceiver {
         zeeho.stop()
         zeeho62.stop()
         ninebot.stop()
+        handlebar.stop()
         motorcycle.stop()
         motorcyclePXC.stop()
         cfmoto5.stop()
