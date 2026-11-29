@@ -263,6 +263,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStopSwitch = UISwitch()
     private let autoStartNameField = UITextField()
     private let ninebotLaunchField = UITextField()
+    private let autoJumpNinebotSwitch = UISwitch()
+    /// 本次 CarPlay 会话里是否已自动跳转过九号 App，避免仪表每次回应都跳。
+    private var ninebotAutoJumpDone = false
     private let autoStart = AutoStartCoordinator()
     /// 手动停止后抑制自动启动，直到触发条件消失。
     private var autoStartSuppressed = false
@@ -796,6 +799,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onNinebotState = { [weak self] message in
             guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
             self.updateNinebotStatus(message)
+            self.maybeAutoJumpNinebot(message: message)
         }
         receiver.onTailingState = { [weak self] message in
             guard let self, self.running, self.outputMode == .tailing else { return }
@@ -1889,6 +1893,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         running = false
+        ninebotAutoJumpDone = false
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
@@ -3187,6 +3192,8 @@ extension ReceiverViewController {
         autoStopSwitch.isOn = defaults.object(forKey: "autoStopOnDisconnect") as? Bool ?? true
         autoStartNameField.text = defaults.string(forKey: "autoStartBluetoothName") ?? ""
         ninebotLaunchField.text = defaults.string(forKey: "ninebotLaunchURL") ?? "ninebot://"
+        autoJumpNinebotSwitch.isOn = defaults.object(forKey: "autoJumpNinebotOnConnect") as? Bool ?? true
+        autoJumpNinebotSwitch.addTarget(self, action: #selector(autoJumpNinebotChanged), for: .valueChanged)
         [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch].forEach {
             $0.addTarget(self, action: #selector(autoStartSettingsChanged), for: .valueChanged)
         }
@@ -3208,6 +3215,11 @@ extension ReceiverViewController {
     @objc private func autoStartNameChanged() {
         UserDefaults.standard.set(autoStartNameField.text ?? "", forKey: "autoStartBluetoothName")
         autoStart.nameFilter = autoStartNameField.text ?? ""
+    }
+
+    @objc private func autoJumpNinebotChanged() {
+        UserDefaults.standard.set(autoJumpNinebotSwitch.isOn, forKey: "autoJumpNinebotOnConnect")
+        reloadVisibleSettings()
     }
 
     private func handleAutoStart(_ state: AutoStartCoordinator.State) {
@@ -3316,6 +3328,15 @@ extension ReceiverViewController {
         return saved.isEmpty ? "ninebot://" : saved
     }
 
+    /// 九号仪表首次回应（开始发画面）时自动跳转九号 App，让仪表切进投屏接收状态。
+    /// 只在本次会话跳一次；开关在「九号 App 入口」里。
+    private func maybeAutoJumpNinebot(message: String) {
+        guard autoJumpNinebotSwitch.isOn, !ninebotAutoJumpDone, message.contains("仪表已回应") else { return }
+        ninebotAutoJumpDone = true
+        log(CWL("仪表已回应，自动跳转九号 App"))
+        openNinebotApp()
+    }
+
     @objc private func openNinebotApp() {
         let typed = ninebotLaunchField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let value = typed.isEmpty ? ninebotLaunchURL : typed
@@ -3342,7 +3363,8 @@ extension ReceiverViewController {
             [
                 SettingsSection(footer: CWL("九号 5 寸仪表要先在九号 App 里打开「导航投屏」，仪表才会进入接收状态；这一步第三方 App 代替不了。"), [
                     .action(CWL("打开九号出行"), icon: ("arrow.up.forward.app", .systemBlue)) { [unowned self] in self.openNinebotApp() },
-                    SettingsRow.field(CWL("跳转地址"), ninebotLaunchField, placeholder: "ninebot://")
+                    SettingsRow.field(CWL("跳转地址"), ninebotLaunchField, placeholder: "ninebot://"),
+                    .control(CWL("仪表回应后自动跳转九号 App"), icon: ("arrow.up.forward.app", .systemBlue), autoJumpNinebotSwitch)
                 ]),
                 SettingsSection(footer: CWL("找到更精确的投屏页地址时可以填在这里，九号 App 分享出来的 ninebot:// 链接都行。"), [
                     .action(CWL("保存跳转地址"), icon: ("square.and.arrow.down", .systemGray)) { [unowned self] in self.saveNinebotLaunchURL() }
