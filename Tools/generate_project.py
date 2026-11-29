@@ -104,7 +104,10 @@ def fetch_ci_identity():
         if attempt < 2:
             time.sleep(15)
     if not urls:
-        raise SystemExit(f'{repository} 最新 Release 中没有 IPA，无法提取 MFi 身份；请在 App/BundledIdentity 放入身份文件后重新构建。')
+        # API 三家全失败（限流/服务抖动/无 Release）时，改走 xmz28 公开 Release 的直链下载，
+        # 不再依赖 api.github.com；MFi 身份三件套各版本通用，v1.0.6 直链一直有效。
+        urls = ['https://github.com/xmz28/CarWithin/releases/download/v1.0.6/CarWithin-1.0.6-unsigned.ipa']
+        print('API 未取到 IPA，改用直链下载 xmz28 v1.0.6 取 MFi 身份')
     archive = None
     for attempt in range(3):
         try:
