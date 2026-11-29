@@ -75,13 +75,14 @@ def fetch_ci_identity():
         headers['Authorization'] = f'Bearer {token}'
     repository = os.environ.get('GITHUB_REPOSITORY', '')
     # fork 刚建时本仓库还没有 Release，取不到 MFi 身份会直接失败。
-    # 先试本仓库，取不到就回落到上游 YouNai-012/CarWithin 的最新 Release
+    # 先试本仓库，取不到就回落到原作者 xmz28/CarWithin 的最新 Release
     # （MFi 身份三件套各家 CarWithin 构建通用，从公开 Release 取回不入库）。
+    # YouNai-012 的 fork 已删（404），留作最后兜底。
     # 取 Release 偶尔会抽风（限流/网络抖动），重试 3 次再放弃。
     import time
     urls = []
     for attempt in range(3):
-        for repo in dict.fromkeys([repository, 'YouNai-012/CarWithin']):
+        for repo in dict.fromkeys([repository, 'xmz28/CarWithin', 'YouNai-012/CarWithin']):
             if not repo:
                 continue
             request = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases/latest', headers=headers)
