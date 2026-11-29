@@ -226,6 +226,12 @@ final class NinebotOutput {
                 }
                 for _ in 0..<8 {
                     guard let response = try control.receive() else { break }
+                    // 车把按键报文（85 cc / 84 cc 开头）直接送嗅探，不走心跳判断，避免被当成心跳回包吞掉。
+                    let head = response.prefix(2)
+                    if head == Data([0x85, 0xcc]) || head == Data([0x84, 0xcc]) {
+                        onControlDatagram?(response)
+                        continue
+                    }
                     if sevenInch, let reply = NinebotH264Packetizer.sevenInchHeartbeatReply(response), counter &- reply.counter < 8 {
                         lastReply = now
                         if kcp == nil {

@@ -92,8 +92,6 @@ final class HandlebarKeyReceiver: @unchecked Sendable {
     private var descriptor: Int32 = -1
     private var source: DispatchSourceRead?
     private var mapping = HandlebarKeyMapping()
-    private var lastSniffSignature = ""
-    private var lastSniffTime = -Double.infinity
     private(set) var listeningPort: UInt16 = 0
 
     /// 发送到 NativeReceiver.press()，由它决定线程。
@@ -115,16 +113,11 @@ final class HandlebarKeyReceiver: @unchecked Sendable {
         queue.async { [weak self] in self?.stopOnQueue() }
     }
 
-    /// 记录九号控制通道上的未知报文。仅在内容变化或间隔超过 3 秒时输出，避免刷屏。
+    /// 记录九号控制通道上的未知报文。全量记录，不去重，便于实车对照按键码。
     func sniff(_ datagram: Data) {
         queue.async { [weak self] in
             guard let self else { return }
             let hex = datagram.prefix(24).map { String(format: "%02x", $0) }.joined(separator: " ")
-            let signature = "\(datagram.count)|" + hex
-            let now = ProcessInfo.processInfo.systemUptime
-            guard signature != self.lastSniffSignature || now - self.lastSniffTime >= 3 else { return }
-            self.lastSniffSignature = signature
-            self.lastSniffTime = now
             self.onLog?(CWL("九号控制通道收到疑似按键报文：{1} 字节 · {2}",
                             [String(describing: datagram.count), hex]))
         }
@@ -179,8 +172,6 @@ final class HandlebarKeyReceiver: @unchecked Sendable {
             descriptor = -1
         }
         listeningPort = 0
-        lastSniffSignature = ""
-        lastSniffTime = -Double.infinity
     }
 
     private func drain() {
