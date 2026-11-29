@@ -77,23 +77,39 @@ def fetch_ci_identity():
     # fork 刚建时本仓库还没有 Release，取不到 MFi 身份会直接失败。
     # 先试本仓库，取不到就回落到上游 YouNai-012/CarWithin 的最新 Release
     # （MFi 身份三件套各家 CarWithin 构建通用，从公开 Release 取回不入库）。
+    # 取 Release 偶尔会抽风（限流/网络抖动），重试 3 次再放弃。
+    import time
     urls = []
-    for repo in dict.fromkeys([repository, 'YouNai-012/CarWithin']):
-        if not repo:
-            continue
-        request = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases/latest', headers=headers)
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                release = json.load(response)
-        except Exception:
-            continue
-        urls = [asset['browser_download_url'] for asset in release.get('assets', []) if asset['name'].endswith('.ipa')]
+    for attempt in range(3):
+        for repo in dict.fromkeys([repository, 'YouNai-012/CarWithin']):
+            if not repo:
+                continue
+            request = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases/latest', headers=headers)
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    release = json.load(response)
+            except Exception:
+                continue
+            urls = [asset['browser_download_url'] for asset in release.get('assets', []) if asset['name'].endswith('.ipa')]
+            if urls:
+                break
         if urls:
             break
+        if attempt < 2:
+            time.sleep(15)
     if not urls:
         raise SystemExit(f'{repository} 最新 Release 中没有 IPA，无法提取 MFi 身份；请在 App/BundledIdentity 放入身份文件后重新构建。')
-    with urllib.request.urlopen(urls[0], timeout=300) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
+    archive = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urls[0], timeout=300) as response:
+                archive = zipfile.ZipFile(io.BytesIO(response.read()))
+            break
+        except Exception:
+            if attempt < 2:
+                time.sleep(15)
+    if archive is None:
+        raise SystemExit(f'下载 {urls[0]} 失败，无法提取 MFi 身份；请重新构建。')
     target.mkdir(parents=True, exist_ok=True)
     for name in names:
         member = next((entry for entry in archive.namelist()
