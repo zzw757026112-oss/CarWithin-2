@@ -30,11 +30,9 @@ final class NinebotOutput {
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, mode: Mode, onState: @escaping (String) -> Void,
-               onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void,
-               onControlDatagram: ((Data) -> Void)? = nil) {
+               onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
         stop()
-        let next = Session(queue: queue, mode: mode, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe,
-                           onControlDatagram: onControlDatagram)
+        let next = Session(queue: queue, mode: mode, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
         queue.async {
@@ -64,8 +62,6 @@ final class NinebotOutput {
         let onState: (String) -> Void
         let onLog: (String) -> Void
         let requestKeyframe: () -> Void
-        /// 5013 控制通道上不属于心跳应答的报文，交给车把按键模块嗅探。
-        let onControlDatagram: ((Data) -> Void)?
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
@@ -109,14 +105,13 @@ final class NinebotOutput {
         }
 
         init(queue: DispatchQueue, mode: Mode, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
-             requestKeyframe: @escaping () -> Void, onControlDatagram: ((Data) -> Void)? = nil) {
+             requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.mode = mode
             if mode == .fourThreeInch { counter = .max }
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
-            self.onControlDatagram = onControlDatagram
         }
 
         func start(_ local: String, _ target: String) {
@@ -226,12 +221,6 @@ final class NinebotOutput {
                 }
                 for _ in 0..<8 {
                     guard let response = try control.receive() else { break }
-                    // 车把按键报文（85 cc / 84 cc 开头）直接送嗅探，不走心跳判断，避免被当成心跳回包吞掉。
-                    let head = response.prefix(2)
-                    if head == Data([0x85, 0xcc]) || head == Data([0x84, 0xcc]) {
-                        onControlDatagram?(response)
-                        continue
-                    }
                     if sevenInch, let reply = NinebotH264Packetizer.sevenInchHeartbeatReply(response), counter &- reply.counter < 8 {
                         lastReply = now
                         if kcp == nil {
@@ -243,8 +232,6 @@ final class NinebotOutput {
                             onLog(CWL("九号 4.3 寸收到 RTCP 回应 #{1}", [String(describing: reply)]))
                         }
                         lastReply = now
-                    } else {
-                        onControlDatagram?(response)
                     }
                 }
                 if let lastReply, now - lastReply < 4 {
