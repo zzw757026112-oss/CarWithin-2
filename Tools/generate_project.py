@@ -8,14 +8,19 @@ project = root / 'TDSCarKit.xcodeproj'; project.mkdir(exist_ok=True)
 local_settings = {}
 existing = project / 'project.pbxproj'
 if existing.exists():
-    converted = subprocess.run(['plutil', '-convert', 'xml1', '-o', '-', str(existing)],
-                               check=True, capture_output=True)
-    previous = plistlib.loads(converted.stdout)['objects']
-    for item in previous.values():
-        if item.get('isa') == 'PBXNativeTarget' and item.get('name') == 'TDSCarKit':
-            configs = previous[item['buildConfigurationList']]['buildConfigurations']
-            local_settings = {previous[key]['name']: previous[key]['buildSettings'] for key in configs}
-            break
+    # plutil 只是为了保留旧工程里的签名设置，失败也不应阻断构建
+    #（工作流已用环境变量传 bundle id，丢了也不影响）。
+    try:
+        converted = subprocess.run(['plutil', '-convert', 'xml1', '-o', '-', str(existing)],
+                                   check=True, capture_output=True)
+        previous = plistlib.loads(converted.stdout)['objects']
+        for item in previous.values():
+            if item.get('isa') == 'PBXNativeTarget' and item.get('name') == 'TDSCarKit':
+                configs = previous[item['buildConfigurationList']]['buildConfigurations']
+                local_settings = {previous[key]['name']: previous[key]['buildSettings'] for key in configs}
+                break
+    except Exception as e:
+        print(f'读取旧工程签名设置失败（忽略，继续生成）：{e}')
 def uid(name): return hashlib.sha1(name.encode()).hexdigest()[:24].upper()
 def q(value): return json.dumps(str(value))
 objects = []
