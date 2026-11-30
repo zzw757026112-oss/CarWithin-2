@@ -3845,7 +3845,7 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
 
 // MARK: 致谢弹窗
 
-/// 首启致谢弹窗：说明本包对比原作者新增的功能。每个版本只弹一次，勾选「不再提醒」后不再弹。
+/// 首启致谢弹窗：说明本包对比原作者新增的功能。没勾「不再提醒」每次启动都弹，勾选后不再弹；本启动只弹一次。
 final class ThanksViewController: UIViewController {
     private var neverRemind = false
     private let checkButton = UIButton(type: .system)
@@ -3904,28 +3904,30 @@ final class ThanksViewController: UIViewController {
             CWL("carwithin:// 跳转：插件可直接跳转打开 CarWithin"),
             CWL("iOS 16 适配：三处补丁，iOS 16.4.1 上正常使用")
         ]
-        let bulletLabel = UILabel()
-        bulletLabel.numberOfLines = 0
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 6
-        let full = NSMutableAttributedString()
-        for (index, text) in bullets.enumerated() {
-            let dot = NSAttributedString(string: "•  ", attributes: [
-                .foregroundColor: UIColor.systemBlue,
-                .font: UIFont.systemFont(ofSize: 17, weight: .bold)
-            ])
-            let body = NSAttributedString(string: text, attributes: [
-                .foregroundColor: UIColor.label,
-                .font: UIFont.preferredFont(forTextStyle: .subheadline)
-            ])
-            full.append(dot)
-            full.append(body)
-            if index < bullets.count - 1 {
-                full.append(NSAttributedString(string: "\n\n", attributes: [.font: UIFont.preferredFont(forTextStyle: .subheadline)]))
-            }
+        // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
+        let bulletStack = UIStackView()
+        bulletStack.axis = .vertical
+        bulletStack.spacing = 8
+        bulletStack.alignment = .fill
+        for text in bullets {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.spacing = 8
+            row.alignment = .top
+            let dot = UILabel()
+            dot.text = "•"
+            dot.textColor = .systemBlue
+            dot.font = .systemFont(ofSize: 17, weight: .bold)
+            dot.setContentHuggingPriority(.required, for: .horizontal)
+            let body = UILabel()
+            body.text = text
+            body.textColor = .label
+            body.font = .preferredFont(forTextStyle: .subheadline)
+            body.numberOfLines = 0
+            row.addArrangedSubview(dot)
+            row.addArrangedSubview(body)
+            bulletStack.addArrangedSubview(row)
         }
-        full.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: full.length))
-        bulletLabel.attributedText = full
 
         checkButton.setImage(UIImage(systemName: "square"), for: .normal)
         checkButton.setTitle(CWL("不再提醒"), for: .normal)
@@ -3956,13 +3958,13 @@ final class ThanksViewController: UIViewController {
         doneButton.layer.cornerCurve = .continuous
         doneButton.addTarget(self, action: #selector(dismissPopup), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [icon, titleLabel, thanksLabel, introLabel, bulletLabel, checkRow, doneButton])
+        let stack = UIStackView(arrangedSubviews: [icon, titleLabel, thanksLabel, introLabel, bulletStack, checkRow, doneButton])
         stack.axis = .vertical
         stack.spacing = 14
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
-        for subview in [thanksLabel, introLabel, bulletLabel, checkRow, doneButton] {
+        for subview in [thanksLabel, introLabel, bulletStack, checkRow, doneButton] {
             subview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
