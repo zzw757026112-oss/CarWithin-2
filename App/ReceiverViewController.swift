@@ -263,6 +263,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStopSwitch = UISwitch()
     private let autoRestartAfterAutoStartSwitch = UISwitch()
     private let autoStartNameField = UITextField()
+    /// 致谢弹窗本启动只弹一次（内存标记，不持久化；没勾“不再提醒”下次启动还会再弹）。
+    private var thanksPopupShownThisLaunch = false
     private let ninebotLaunchField = UITextField()
     private let autoStart = AutoStartCoordinator()
     /// 手动停止后抑制自动启动，直到触发条件消失。
@@ -2529,10 +2531,6 @@ extension ReceiverViewController {
         alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
         (settingsNavigation ?? self).present(alert, animated: true)
     }
-
-    /// 致谢弹窗：每个版本只弹一次，勾选「不再提醒」后不再弹。
-    /// 致谢弹窗本启动只弹一次（内存标记，不持久化；没勾“不再提醒”下次启动还会再弹）。
-    private var thanksPopupShownThisLaunch = false
 
     private func maybeShowThanksPopup() {
         let defaults = UserDefaults.standard
