@@ -794,7 +794,7 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 }
 
-extension NinebotNaviOpener: CBCentralManagerDelegate {
+extension NinebotNaviOpener {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central.state == .poweredOn else {
             pairingScan = false
@@ -899,7 +899,7 @@ extension NinebotNaviOpener: CBCentralManagerDelegate {
     }
 }
 
-extension NinebotNaviOpener: CBPeripheralDelegate {
+extension NinebotNaviOpener {
     func peripheral(_ item: CBPeripheral, didDiscoverServices error: Error?) {
         guard isCurrent(item), !disconnecting, phase == .discovering else { return }
         guard error == nil, let service = item.services?.first(where: { $0.uuid == Self.service }) else {
