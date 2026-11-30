@@ -261,6 +261,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStartSwitch = UISwitch()
     private let autoStartWiFiSwitch = UISwitch()
     private let autoStopSwitch = UISwitch()
+    private let autoRestartSwitch = UISwitch()
     private let autoStartNameField = UITextField()
     private let ninebotLaunchField = UITextField()
     private let autoStart = AutoStartCoordinator()
@@ -427,6 +428,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
+        maybeShowThanksPopup()
         #if DEBUG
         if !launchedTransportTest, ProcessInfo.processInfo.arguments.contains("--test-same-device-transport") {
             launchedTransportTest = true
@@ -2529,6 +2531,18 @@ extension ReceiverViewController {
         (settingsNavigation ?? self).present(alert, animated: true)
     }
 
+    /// 致谢弹窗：每个版本只弹一次，勾选「不再提醒」后不再弹。
+    private func maybeShowThanksPopup() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "thanksPopupNeverShow") else { return }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        guard defaults.string(forKey: "thanksPopupVersion") != version else { return }
+        let popup = ThanksViewController()
+        popup.modalPresentationStyle = .overFullScreen
+        popup.modalTransitionStyle = .crossDissolve
+        present(popup, animated: true)
+    }
+
     private func aboutLinks() -> [SettingsRow] {
         [
             .externalLink(CWL("GitHub 项目"), icon: ("chevron.left.forwardslash.chevron.right", .systemIndigo)) {
@@ -3185,9 +3199,10 @@ extension ReceiverViewController {
         autoStartSwitch.isOn = defaults.object(forKey: "autoStartOnBluetooth") as? Bool ?? true
         autoStartWiFiSwitch.isOn = defaults.object(forKey: "autoStartOnWiFi") as? Bool ?? true
         autoStopSwitch.isOn = defaults.object(forKey: "autoStopOnDisconnect") as? Bool ?? true
+        autoRestartSwitch.isOn = defaults.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false
         autoStartNameField.text = defaults.string(forKey: "autoStartBluetoothName") ?? ""
         ninebotLaunchField.text = defaults.string(forKey: "ninebotLaunchURL") ?? "ninebot://"
-        [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch].forEach {
+        [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch, autoRestartSwitch].forEach {
             $0.addTarget(self, action: #selector(autoStartSettingsChanged), for: .valueChanged)
         }
         autoStartNameField.addTarget(self, action: #selector(autoStartNameChanged), for: .editingChanged)
@@ -3202,6 +3217,7 @@ extension ReceiverViewController {
         defaults.set(autoStartSwitch.isOn, forKey: "autoStartOnBluetooth")
         defaults.set(autoStartWiFiSwitch.isOn, forKey: "autoStartOnWiFi")
         defaults.set(autoStopSwitch.isOn, forKey: "autoStopOnDisconnect")
+        defaults.set(autoRestartSwitch.isOn, forKey: "autoRestartAfterAutoStart")
         reloadVisibleSettings()
     }
 
@@ -3293,6 +3309,8 @@ extension ReceiverViewController {
         autoStartInProgress = false
         // 首次启动的会话仪表不显示（须手动停一次再开才显示），自动重开一次。
         // 等 5 秒让首次会话建好，再重开，重开后仪表即显示。
+        // 默认关闭；只在设置「自动启动」里开启「自动启动后自动重开一次」时才重开。
+        guard UserDefaults.standard.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
             self.restartCarPlay(reason: CWL("自动启动后重开一次，让仪表显示画面"))
@@ -3310,6 +3328,9 @@ extension ReceiverViewController {
                 ]),
                 SettingsSection(footer: CWL("Wi-Fi 触发只对仪表网段生效；未选仪表输出时请先在「当前输出」里选好。"), [
                     .info(CWL("上次触发"), autoStartLastTrigger.isEmpty ? CWL("尚未触发") : autoStartLastTrigger)
+                ]),
+                SettingsSection(footer: CWL("自动启动后仪表不显示画面再尝试开启此功能；开启后自动启动 5 秒会自动停一次再开一次。"), [
+                    .control(CWL("自动启动后自动重开一次"), icon: ("arrow.clockwise", .systemBlue), autoRestartSwitch)
                 ])
             ]
         }
@@ -3827,5 +3848,155 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
                 UserDefaults.standard.set(png, forKey: Self.customVehicleIconKey)
             }
         }
+    }
+}
+
+// MARK: 致谢弹窗
+
+/// 首启致谢弹窗：说明本包对比原作者新增的功能。每个版本只弹一次，勾选「不再提醒」后不再弹。
+final class ThanksViewController: UIViewController {
+    private var neverRemind = false
+    private let checkButton = UIButton(type: .system)
+    private let doneButton = UIButton(type: .system)
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+
+        let card = UIView()
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 24
+        card.layer.cornerCurve = .continuous
+        card.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(card)
+
+        let icon = UIView()
+        icon.backgroundColor = .systemBlue
+        icon.layer.cornerRadius = 16
+        icon.layer.cornerCurve = .continuous
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        let heart = UIImageView(image: UIImage(systemName: "heart.fill"))
+        heart.tintColor = .white
+        heart.contentMode = .scaleAspectFit
+        heart.translatesAutoresizingMaskIntoConstraints = false
+        icon.addSubview(heart)
+        NSLayoutConstraint.activate([
+            heart.centerXAnchor.constraint(equalTo: icon.centerXAnchor),
+            heart.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+            heart.widthAnchor.constraint(equalToConstant: 32),
+            heart.heightAnchor.constraint(equalToConstant: 32)
+        ])
+
+        let titleLabel = UILabel()
+        titleLabel.text = CWL("致谢")
+        titleLabel.font = .systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textAlignment = .center
+
+        let thanksLabel = UILabel()
+        thanksLabel.text = CWL("感谢原作者小米粥源码分享")
+        thanksLabel.font = .preferredFont(forTextStyle: .subheadline)
+        thanksLabel.textColor = .secondaryLabel
+        thanksLabel.textAlignment = .center
+        thanksLabel.numberOfLines = 0
+
+        let introLabel = UILabel()
+        introLabel.text = CWL("本软件在原作者基础上增加了以下功能。")
+        introLabel.font = .preferredFont(forTextStyle: .subheadline)
+        introLabel.textColor = .secondaryLabel
+        introLabel.textAlignment = .center
+        introLabel.numberOfLines = 0
+
+        let bullets = [
+            CWL("自动启动：车机蓝牙就绪后自动启动 CarPlay 与九号投屏"),
+            CWL("自动重开：自动启动 5 秒后重开一次，解决首次会话仪表不显示"),
+            CWL("carwithin:// 跳转：插件可直接跳转打开 CarWithin"),
+            CWL("iOS 16 适配：三处补丁，iOS 16.4.1 上正常使用")
+        ]
+        let bulletLabel = UILabel()
+        bulletLabel.numberOfLines = 0
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 6
+        let full = NSMutableAttributedString()
+        for (index, text) in bullets.enumerated() {
+            let dot = NSAttributedString(string: "•  ", attributes: [
+                .foregroundColor: UIColor.systemBlue,
+                .font: UIFont.systemFont(ofSize: 17, weight: .bold)
+            ])
+            let body = NSAttributedString(string: text, attributes: [
+                .foregroundColor: UIColor.label,
+                .font: UIFont.preferredFont(forTextStyle: .subheadline)
+            ])
+            full.append(dot)
+            full.append(body)
+            if index < bullets.count - 1 {
+                full.append(NSAttributedString(string: "\n\n", attributes: [.font: UIFont.preferredFont(forTextStyle: .subheadline)]))
+            }
+        }
+        full.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: full.length))
+        bulletLabel.attributedText = full
+
+        checkButton.setImage(UIImage(systemName: "square"), for: .normal)
+        checkButton.setTitle(CWL("不再提醒"), for: .normal)
+        checkButton.setTitleColor(.label, for: .normal)
+        checkButton.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        checkButton.contentHorizontalAlignment = .left
+        checkButton.addTarget(self, action: #selector(toggleNeverRemind), for: .touchUpInside)
+
+        let checkRow = UIView()
+        checkRow.backgroundColor = .secondarySystemGroupedBackground
+        checkRow.layer.cornerRadius = 12
+        checkRow.layer.cornerCurve = .continuous
+        checkRow.translatesAutoresizingMaskIntoConstraints = false
+        checkButton.translatesAutoresizingMaskIntoConstraints = false
+        checkRow.addSubview(checkButton)
+        NSLayoutConstraint.activate([
+            checkButton.leadingAnchor.constraint(equalTo: checkRow.leadingAnchor, constant: 16),
+            checkButton.trailingAnchor.constraint(equalTo: checkRow.trailingAnchor, constant: -16),
+            checkButton.topAnchor.constraint(equalTo: checkRow.topAnchor, constant: 10),
+            checkButton.bottomAnchor.constraint(equalTo: checkRow.bottomAnchor, constant: -10)
+        ])
+
+        doneButton.setTitle(CWL("知道了"), for: .normal)
+        doneButton.setTitleColor(.white, for: .normal)
+        doneButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+        doneButton.backgroundColor = .systemBlue
+        doneButton.layer.cornerRadius = 14
+        doneButton.layer.cornerCurve = .continuous
+        doneButton.addTarget(self, action: #selector(dismissPopup), for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [icon, titleLabel, thanksLabel, introLabel, bulletLabel, checkRow, doneButton])
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        for subview in [thanksLabel, introLabel, bulletLabel, checkRow, doneButton] {
+            subview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 64),
+            icon.heightAnchor.constraint(equalToConstant: 64),
+            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -64),
+            card.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 24),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+            doneButton.heightAnchor.constraint(equalToConstant: 50)
+        ])
+    }
+
+    @objc private func toggleNeverRemind() {
+        neverRemind.toggle()
+        checkButton.setImage(UIImage(systemName: neverRemind ? "checkmark.square.fill" : "square"), for: .normal)
+    }
+
+    @objc private func dismissPopup() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        UserDefaults.standard.set(version, forKey: "thanksPopupVersion")
+        if neverRemind { UserDefaults.standard.set(true, forKey: "thanksPopupNeverShow") }
+        dismiss(animated: true)
     }
 }
