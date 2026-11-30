@@ -38,6 +38,12 @@ struct NinebotVehicleKeyStore {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.system(status) }
     }
 
+    /// 密钥为空视为有效（无密钥）；非空则长度须为 32 或 16 字节。
+    private func isValidKey(_ key: Data?) -> Bool {
+        guard let key = key else { return true }
+        return key.count == 32 || key.count == 16
+    }
+
     func load(for id: UUID) throws -> Record {
         var query = baseQuery(id)
         query[kSecReturnData as String] = true
@@ -48,7 +54,8 @@ struct NinebotVehicleKeyStore {
         guard status == errSecSuccess else { throw Failure.system(status) }
         guard let data = result as? Data,
               let record = try? JSONDecoder().decode(Record.self, from: data),
-              [record.confirmedKey, record.pendingKey].allSatisfy({ $0 == nil || $0!.count == 32 || $0!.count == 16 })
+              isValidKey(record.confirmedKey),
+              isValidKey(record.pendingKey)
         else { throw Failure.invalidRecord }
         return record
     }
