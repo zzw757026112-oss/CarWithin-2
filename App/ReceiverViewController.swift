@@ -2531,11 +2531,14 @@ extension ReceiverViewController {
     }
 
     /// 致谢弹窗：每个版本只弹一次，勾选「不再提醒」后不再弹。
+    /// 致谢弹窗本启动只弹一次（内存标记，不持久化；没勾“不再提醒”下次启动还会再弹）。
+    private var thanksPopupShownThisLaunch = false
+
     private func maybeShowThanksPopup() {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: "thanksPopupNeverShow") else { return }
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        guard defaults.string(forKey: "thanksPopupVersion") != version else { return }
+        guard !thanksPopupShownThisLaunch else { return }
+        thanksPopupShownThisLaunch = true
         let popup = ThanksViewController()
         popup.modalPresentationStyle = .overFullScreen
         popup.modalTransitionStyle = .crossDissolve
@@ -3983,8 +3986,6 @@ final class ThanksViewController: UIViewController {
     }
 
     @objc private func dismissPopup() {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        UserDefaults.standard.set(version, forKey: "thanksPopupVersion")
         if neverRemind { UserDefaults.standard.set(true, forKey: "thanksPopupNeverShow") }
         dismiss(animated: true)
     }
