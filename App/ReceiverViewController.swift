@@ -262,6 +262,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStartWiFiSwitch = UISwitch()
     private let autoStopSwitch = UISwitch()
     private let autoRestartAfterAutoStartSwitch = UISwitch()
+    private let ninebotNaviSwitch = UISwitch()
+    private let ninebotNaviStatus = StatusLabel()
+    private let ninebotNaviOpener = NinebotNaviOpener()
+    private var ninebotNaviPairingSheetShown = false
     private let autoStartNameField = UITextField()
     /// 致谢弹窗本启动只弹一次（内存标记，不持久化；没勾“不再提醒”下次启动还会再弹）。
     private var thanksPopupShownThisLaunch = false
@@ -1869,6 +1873,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
         if !keepVehicleNavigation {
+            ninebotNaviOpener.stopNavigation()
+        }
+        if !keepVehicleNavigation {
             antBMS.setReceiving(false)
         }
         localStartupID = nil
@@ -2156,7 +2163,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
         let keepScreen = reportedScreen, keepViewer = primaryViewer, level = lightLevel, count = autoRestarts
-        stop()
+        stop(keepVehicleNavigation: true)
         statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, !self.running else { return }
@@ -3190,9 +3197,10 @@ extension ReceiverViewController {
         autoStartWiFiSwitch.isOn = defaults.object(forKey: "autoStartOnWiFi") as? Bool ?? true
         autoStopSwitch.isOn = defaults.object(forKey: "autoStopOnDisconnect") as? Bool ?? true
         autoRestartAfterAutoStartSwitch.isOn = defaults.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false
+        ninebotNaviSwitch.isOn = defaults.object(forKey: "autoOpenNinebotNavi") as? Bool ?? true
         autoStartNameField.text = defaults.string(forKey: "autoStartBluetoothName") ?? ""
         ninebotLaunchField.text = defaults.string(forKey: "ninebotLaunchURL") ?? "ninebot://"
-        [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch, autoRestartAfterAutoStartSwitch].forEach {
+        [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch, autoRestartAfterAutoStartSwitch, ninebotNaviSwitch].forEach {
             $0.addTarget(self, action: #selector(autoStartSettingsChanged), for: .valueChanged)
         }
         autoStartNameField.addTarget(self, action: #selector(autoStartNameChanged), for: .editingChanged)
@@ -3200,6 +3208,16 @@ extension ReceiverViewController {
         autoStart.onStateChanged = { [weak self] state in self?.handleAutoStart(state) }
         autoStart.onTick = { [weak self] in self?.autoStopIfDashboardLost() }
         autoStart.start()
+        ninebotNaviOpener.onLog = { [weak self] message in self?.log(message) }
+        ninebotNaviOpener.onStatus = { [weak self] message in self?.updateNinebotNaviStatus(message) }
+        ninebotNaviOpener.onPairingVehicles = { [weak self] vehicles in self?.showNinebotPairingChoices(vehicles) }
+        ninebotNaviOpener.onPairingReady = { [weak self] in
+            self?.updateNinebotNaviStatus(CWL("车机已就绪，请按一下车上的 P 键确认配对。"))
+        }
+        ninebotNaviOpener.onPairingDone = { [weak self] vehicle in
+            self?.updateNinebotNaviStatus(CWL("配对完成：{1}。自动启动时将直接打开导航投屏。", [vehicle.name]))
+            self?.reloadVisibleSettings()
+        }
     }
 
     @objc private func autoStartSettingsChanged() {
@@ -3208,6 +3226,7 @@ extension ReceiverViewController {
         defaults.set(autoStartWiFiSwitch.isOn, forKey: "autoStartOnWiFi")
         defaults.set(autoStopSwitch.isOn, forKey: "autoStopOnDisconnect")
         defaults.set(autoRestartAfterAutoStartSwitch.isOn, forKey: "autoRestartAfterAutoStart")
+        defaults.set(ninebotNaviSwitch.isOn, forKey: "autoOpenNinebotNavi")
         reloadVisibleSettings()
     }
 
@@ -3297,6 +3316,7 @@ extension ReceiverViewController {
         autoStartInProgress = true
         toggleReceiver()
         autoStartInProgress = false
+        startNinebotNaviIfNeeded()
         // 首次启动的会话仪表不显示（须手动停一次再开才显示），自动重开一次。
         // 等 5 秒让首次会话建好，再重开，重开后仪表即显示。
         // 默认关闭；只在设置「自动启动」里开启「自动启动后自动重开一次」时才重开。
@@ -3304,6 +3324,7 @@ extension ReceiverViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
             self.restartCarPlay(reason: CWL("自动启动后重开一次，让仪表显示画面"))
+            self.startNinebotNaviIfNeeded()
         }
     }
 
@@ -3321,6 +3342,13 @@ extension ReceiverViewController {
                 ]),
                 SettingsSection(footer: CWL("自动启动后仪表不显示画面再尝试开启此功能；开启后自动启动 5 秒会自动停一次再开一次。"), [
                     .control(CWL("自动启动后自动重开一次"), icon: ("arrow.clockwise", .systemBlue), autoRestartAfterAutoStartSwitch)
+                ]),
+                SettingsSection(footer: CWL("需先配对一次：点「配对九号车辆」，扫描到车后点它，再按一下车上的 P 键。配对时选序列号名的车辆蓝牙（如 23DAB…），不要选带 🛵 的音频蓝牙。配对好后自动启动时 CarWithin 会直接让仪表打开导航投屏，不用再手动进九号 App。"), [
+                    .control(CWL("自动启动后自动打开导航投屏"), icon: ("bluetooth", .systemBlue), ninebotNaviSwitch),
+                    .action(CWL("配对九号车辆"), icon: ("key", .systemBlue), detail: { [weak self] in self?.ninebotNaviOpener.pairedVehicleName }) { [unowned self] in self.pairNinebotVehicle() },
+                    .action(CWL("手动打开导航投屏"), icon: ("play.circle", .systemBlue)) { [unowned self] in self.openNinebotNaviManually() },
+                    .action(CWL("清除九号配对"), icon: ("trash", .systemRed), destructive: true) { [unowned self] in self.forgetNinebotVehicle() },
+                    .note(ninebotNaviStatus)
                 ])
             ]
         }
@@ -3354,10 +3382,71 @@ extension ReceiverViewController {
         reloadVisibleSettings()
     }
 
+    // MARK: 九号 0x71 自动打开导航投屏
+
+    private var isNinebotOutput: Bool {
+        outputMode == .ninebot || outputMode == .ninebotSeven || outputMode == .ninebot43
+    }
+
+    private func updateNinebotNaviStatus(_ message: String) {
+        ninebotNaviStatus.text = message
+    }
+
+    /// 自动启动后（以及自动重开后）尝试让仪表打开导航投屏。未配对、开关关闭或非九号输出时
+    /// 直接跳过；打开中或已打开时重复调用无操作。失败只记日志，不影响正在跑的 CarPlay 会话。
+    private func startNinebotNaviIfNeeded() {
+        guard ninebotNaviSwitch.isOn, isNinebotOutput else { return }
+        ninebotNaviOpener.openNavigation()
+    }
+
+    private func openNinebotNaviManually() {
+        guard isNinebotOutput else {
+            alert(CWL("当前不是九号输出"), CWL("请先在「当前输出」里选九号 5 寸 / 7 寸 / 4.3 寸。"))
+            return
+        }
+        ninebotNaviOpener.openNavigation()
+    }
+
+    private func pairNinebotVehicle() {
+        ninebotNaviPairingSheetShown = false
+        updateNinebotNaviStatus(CWL("正在扫描九号车辆…"))
+        ninebotNaviOpener.startPairingScan()
+    }
+
+    private func showNinebotPairingChoices(_ vehicles: [NinebotVehicle]) {
+        if vehicles.isEmpty {
+            updateNinebotNaviStatus(CWL("未扫描到九号车辆，请确认车辆已通电且在附近。"))
+            return
+        }
+        guard !ninebotNaviPairingSheetShown else { return }
+        if vehicles.count == 1 {
+            ninebotNaviPairingSheetShown = true
+            updateNinebotNaviStatus(CWL("正在配对 {1}…", [vehicles[0].name]))
+            ninebotNaviOpener.pair(vehicles[0])
+            return
+        }
+        ninebotNaviPairingSheetShown = true
+        let sheet = UIAlertController(title: CWL("选择要配对的车辆"), message: nil, preferredStyle: .actionSheet)
+        for vehicle in vehicles {
+            sheet.addAction(UIAlertAction(title: vehicle.name, style: .default) { [weak self] _ in
+                self?.updateNinebotNaviStatus(CWL("正在配对 {1}…", [vehicle.name]))
+                self?.ninebotNaviOpener.pair(vehicle)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func forgetNinebotVehicle() {
+        ninebotNaviOpener.forgetVehicle()
+        updateNinebotNaviStatus(CWL("已清除九号配对。"))
+        reloadVisibleSettings()
+    }
+
     fileprivate func ninebotAppPage() -> SettingsPageController {
         page(CWL("九号 App 入口")) { [unowned self] in
             [
-                SettingsSection(footer: CWL("九号 5 寸仪表要先在九号 App 里打开「导航投屏」，仪表才会进入接收状态；这一步第三方 App 代替不了。"), [
+                SettingsSection(footer: CWL("配对好车辆并开启「自动启动后自动打开导航投屏」后，自动启动时 CarWithin 会直接让仪表打开导航投屏；没配对时仍需先在九号 App 里打开「导航投屏」。"), [
                     .action(CWL("打开九号出行"), icon: ("arrow.up.forward.app", .systemBlue)) { [unowned self] in self.openNinebotApp() },
                     SettingsRow.field(CWL("跳转地址"), ninebotLaunchField, placeholder: "ninebot://")
                 ]),
