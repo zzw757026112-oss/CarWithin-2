@@ -3292,8 +3292,8 @@ extension ReceiverViewController {
         toggleReceiver()
         autoStartInProgress = false
         // 首次启动的会话仪表不显示（须手动停一次再开才显示），自动重开一次。
-        // 等 10 秒让首次会话建好，再重开，重开后仪表即显示。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+        // 等 5 秒让首次会话建好，再重开，重开后仪表即显示。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
             self.restartCarPlay(reason: CWL("自动启动后重开一次，让仪表显示画面"))
         }
