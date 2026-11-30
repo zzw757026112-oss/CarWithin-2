@@ -261,7 +261,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStartSwitch = UISwitch()
     private let autoStartWiFiSwitch = UISwitch()
     private let autoStopSwitch = UISwitch()
-    private let autoRestartSwitch = UISwitch()
+    private let autoRestartAfterAutoStartSwitch = UISwitch()
     private let autoStartNameField = UITextField()
     private let ninebotLaunchField = UITextField()
     private let autoStart = AutoStartCoordinator()
@@ -3188,10 +3188,10 @@ extension ReceiverViewController {
         autoStartSwitch.isOn = defaults.object(forKey: "autoStartOnBluetooth") as? Bool ?? true
         autoStartWiFiSwitch.isOn = defaults.object(forKey: "autoStartOnWiFi") as? Bool ?? true
         autoStopSwitch.isOn = defaults.object(forKey: "autoStopOnDisconnect") as? Bool ?? true
-        autoRestartSwitch.isOn = defaults.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false
+        autoRestartAfterAutoStartSwitch.isOn = defaults.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false
         autoStartNameField.text = defaults.string(forKey: "autoStartBluetoothName") ?? ""
         ninebotLaunchField.text = defaults.string(forKey: "ninebotLaunchURL") ?? "ninebot://"
-        [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch, autoRestartSwitch].forEach {
+        [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch, autoRestartAfterAutoStartSwitch].forEach {
             $0.addTarget(self, action: #selector(autoStartSettingsChanged), for: .valueChanged)
         }
         autoStartNameField.addTarget(self, action: #selector(autoStartNameChanged), for: .editingChanged)
@@ -3206,7 +3206,7 @@ extension ReceiverViewController {
         defaults.set(autoStartSwitch.isOn, forKey: "autoStartOnBluetooth")
         defaults.set(autoStartWiFiSwitch.isOn, forKey: "autoStartOnWiFi")
         defaults.set(autoStopSwitch.isOn, forKey: "autoStopOnDisconnect")
-        defaults.set(autoRestartSwitch.isOn, forKey: "autoRestartAfterAutoStart")
+        defaults.set(autoRestartAfterAutoStartSwitch.isOn, forKey: "autoRestartAfterAutoStart")
         reloadVisibleSettings()
     }
 
@@ -3319,7 +3319,7 @@ extension ReceiverViewController {
                     .info(CWL("上次触发"), autoStartLastTrigger.isEmpty ? CWL("尚未触发") : autoStartLastTrigger)
                 ]),
                 SettingsSection(footer: CWL("自动启动后仪表不显示画面再尝试开启此功能；开启后自动启动 5 秒会自动停一次再开一次。"), [
-                    .control(CWL("自动启动后自动重开一次"), icon: ("arrow.clockwise", .systemBlue), autoRestartSwitch)
+                    .control(CWL("自动启动后自动重开一次"), icon: ("arrow.clockwise", .systemBlue), autoRestartAfterAutoStartSwitch)
                 ])
             ]
         }
