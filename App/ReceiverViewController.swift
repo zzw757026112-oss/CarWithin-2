@@ -3287,10 +3287,18 @@ extension ReceiverViewController {
             reloadVisibleSettings()
         }
         autoStartLastTrigger = trigger
-        log(CWL("自动启动：{1} 已就绪，开始启动 CarPlay 与「{2}」投屏", [trigger, headUnitOutput.selectedTitle]))
+        log(CWL("自动启动：{1} 已就绪，5 秒后启动 CarPlay 与「{2}」投屏（等九号 App 退后台）", [trigger, headUnitOutput.selectedTitle]))
+        // 插件自动跳转场景：九号 App 在跳转 3 秒后才退出清后台，仪表一次只能显示一个源。
+        // 若立即开投，画面发过去时仪表还占着九号投屏，不显示且不重试。
+        // 等 5 秒再开投，九号已退干净，仪表空出来再发画面一次就成。
         autoStartInProgress = true
-        toggleReceiver()
-        autoStartInProgress = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self else { return }
+            self.autoStartInProgress = false
+            guard !self.running, !self.waitingForNetwork, !self.autoStartSuppressed else { return }
+            self.log(CWL("自动启动：开始启动 CarPlay 与「{1}」投屏", [self.headUnitOutput.selectedTitle]))
+            self.toggleReceiver()
+        }
     }
 
     fileprivate func autoStartPage() -> SettingsPageController {
