@@ -3287,17 +3287,15 @@ extension ReceiverViewController {
             reloadVisibleSettings()
         }
         autoStartLastTrigger = trigger
-        log(CWL("自动启动：{1} 已就绪，5 秒后启动 CarPlay 与「{2}」投屏（等九号 App 退后台）", [trigger, headUnitOutput.selectedTitle]))
-        // 插件自动跳转场景：九号 App 在跳转 3 秒后才退出清后台，仪表一次只能显示一个源。
-        // 若立即开投，画面发过去时仪表还占着九号投屏，不显示且不重试。
-        // 等 5 秒再开投，九号已退干净，仪表空出来再发画面一次就成。
+        log(CWL("自动启动：{1} 已就绪，开始启动 CarPlay 与「{2}」投屏", [trigger, headUnitOutput.selectedTitle]))
         autoStartInProgress = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            guard let self else { return }
-            self.autoStartInProgress = false
-            guard !self.running, !self.waitingForNetwork, !self.autoStartSuppressed else { return }
-            self.log(CWL("自动启动：开始启动 CarPlay 与「{1}」投屏", [self.headUnitOutput.selectedTitle]))
-            self.toggleReceiver()
+        toggleReceiver()
+        autoStartInProgress = false
+        // 首次启动的会话仪表不显示（须手动停一次再开才显示），自动重开一次。
+        // 等 10 秒让首次会话建好，再重开，重开后仪表即显示。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+            self.restartCarPlay(reason: CWL("自动启动后重开一次，让仪表显示画面"))
         }
     }
 
