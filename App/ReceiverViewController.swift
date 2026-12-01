@@ -278,6 +278,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lastDashboardSeen = Date()
     private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
     private let startButton = UIButton(type: .system)
+    private let manualNinebotNaviButton = UIButton(type: .system)
     private let heading = UILabel()
     private let explanation = UILabel()
     private let statusLabel = UILabel()
@@ -552,6 +553,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.imagePadding = 8
         startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
         heroStack.addArrangedSubview(startButton)
+
+        // 首页手动打开导航投屏：只在当前输出为九号 5 寸时显示，点一下即发 0x71 打开仪表导航。
+        manualNinebotNaviButton.configuration = .filled(); manualNinebotNaviButton.setTitle(CWL("手动打开导航投屏"), for: .normal)
+        manualNinebotNaviButton.addTarget(self, action: #selector(manualNinebotNaviTapped), for: .touchUpInside)
+        manualNinebotNaviButton.configuration?.cornerStyle = .large
+        manualNinebotNaviButton.configuration?.image = UIImage(systemName: "play.circle.fill")
+        manualNinebotNaviButton.configuration?.imagePadding = 8
+        manualNinebotNaviButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 24, bottom: 14, trailing: 24)
+        heroStack.addArrangedSubview(manualNinebotNaviButton)
+        refreshManualNinebotNaviButton()
 
         let browserIcon = UIImageView(image: UIImage(systemName: "globe"))
         browserIcon.tintColor = .systemGreen; browserIcon.contentMode = .scaleAspectFit
@@ -1237,6 +1248,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func refreshVideoOutputSummary() {
+        refreshManualNinebotNaviButton()
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
         videoOutputPortField.isEnabled = !running && outputMode == .browser && videoOutputSwitch.isOn
         secureVideoOutputPortField.isEnabled = videoOutputPortField.isEnabled
@@ -3405,6 +3417,15 @@ extension ReceiverViewController {
             return
         }
         ninebotNaviOpener.openNavigation()
+    }
+
+    /// 首页的手动打开导航投屏按钮：只在当前输出为九号 5 寸时显示。
+    @objc private func manualNinebotNaviTapped() {
+        openNinebotNaviManually()
+    }
+
+    private func refreshManualNinebotNaviButton() {
+        manualNinebotNaviButton.isHidden = outputMode != .ninebot
     }
 
     private func pairNinebotVehicle() {
