@@ -193,7 +193,15 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
 
     /// 选定一台车开始配对：连上后下发新密钥，等车机就绪（onPairingReady）后按 P 键确认。
     func pair(_ vehicle: NinebotVehicle) {
-        guard !isBusy, phase != .active else { return }
+        // 注意：pair() 是从配对扫描的结果里调过来的，那时 phase 正好是 .scanning，
+        // 而 isBusy 在 .scanning 时为 true。旧的 `guard !isBusy` 会在这里静默返回，
+        // 导致扫得到车却永远连不上（日志里只有“发现车辆”，从无“发起连接”）。
+        // 只拦真正不能打断的 .active 会话，.idle/.scanning/.failed 都可以开始配对。
+        guard phase == .idle || phase == .scanning || phase == .failed else {
+            logBLE("配对被拦下：phase=\(phase.rawValue)，请先等当前会话结束。")
+            return
+        }
+        logBLE("开始配对 \(vehicle.name) · v\(vehicle.protocolVersion)")
         pairingScan = false
         scanTimeoutTask?.cancel()
         central?.stopScan()
