@@ -3993,7 +3993,7 @@ final class ThanksViewController: UIViewController {
         titleLabel.textAlignment = .center
 
         let thanksLabel = UILabel()
-        thanksLabel.text = CWL("感谢原作者小米粥源码分享")
+        thanksLabel.text = CWL("感谢原作者小米周源码分享")
         thanksLabel.font = .preferredFont(forTextStyle: .subheadline)
         thanksLabel.textColor = .secondaryLabel
         thanksLabel.textAlignment = .center
