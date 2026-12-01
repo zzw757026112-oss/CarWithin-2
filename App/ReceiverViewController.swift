@@ -559,6 +559,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 首页手动打开导航投屏：只在当前输出为九号 5 寸时显示，点一下即发 0x71 打开仪表导航。
         manualNinebotNaviButton.configuration = .filled(); manualNinebotNaviButton.setTitle(CWL("手动打开导航投屏"), for: .normal)
         manualNinebotNaviButton.addTarget(self, action: #selector(manualNinebotNaviTapped), for: .touchUpInside)
+        manualNinebotNaviButton.addTarget(self, action: #selector(manualNinebotNaviTouchDown), for: .touchDown)
+        manualNinebotNaviButton.addTarget(self, action: #selector(manualNinebotNaviTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         manualNinebotNaviButton.configuration?.cornerStyle = .large
         manualNinebotNaviButton.configuration?.image = UIImage(systemName: "play.circle.fill")
         manualNinebotNaviButton.configuration?.imagePadding = 8
@@ -3375,7 +3377,7 @@ extension ReceiverViewController {
                     .control(CWL("自动启动后自动重开一次"), icon: ("arrow.clockwise", .systemBlue), autoRestartAfterAutoStartSwitch)
                 ]),
                 SettingsSection(footer: CWL("需先配对一次：点「配对九号车辆」，扫描到车后点它，再按一下车上的 P 键。配对时选序列号名的车辆蓝牙（如 23DAB…），不要选带 🛵 的音频蓝牙。配对好后自动启动时 CarWithin 会直接让仪表打开导航投屏，不用再手动进九号 App。"), [
-                    .control(CWL("自动启动后自动打开导航投屏"), icon: ("bluetooth", .systemBlue), ninebotNaviSwitch),
+                    .control(CWL("自动启动后自动打开导航投屏"), icon: ("map.fill", .systemBlue), ninebotNaviSwitch),
                     .action(CWL("配对九号车辆"), icon: ("key", .systemBlue), detail: { [weak self] in self?.ninebotNaviOpener.pairedVehicleName }) { [unowned self] in self.pairNinebotVehicle() },
                     .action(CWL("手动打开导航投屏"), icon: ("play.circle", .systemBlue)) { [unowned self] in self.openNinebotNaviManually() },
                     .action(CWL("清除九号配对"), icon: ("trash", .systemRed), destructive: true) { [unowned self] in self.forgetNinebotVehicle() },
@@ -3441,6 +3443,20 @@ extension ReceiverViewController {
     /// 首页的手动打开导航投屏按钮：只在当前输出为九号 5 寸时显示。
     @objc private func manualNinebotNaviTapped() {
         openNinebotNaviManually()
+    }
+
+    /// 按下效果：按下去按钮缩小一圈 + 轻震，松开弹回，看得见按没按下去。
+    @objc private func manualNinebotNaviTouchDown() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIView.animate(withDuration: 0.08) {
+            self.manualNinebotNaviButton.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        }
+    }
+
+    @objc private func manualNinebotNaviTouchUp() {
+        UIView.animate(withDuration: 0.15, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.5) {
+            self.manualNinebotNaviButton.transform = .identity
+        }
     }
 
     private func refreshManualNinebotNaviButton() {
