@@ -274,6 +274,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 手动停止后抑制自动启动，直到触发条件消失。
     private var autoStartSuppressed = false
     private var autoStartInProgress = false
+    /// 自动启动的延迟推流任务：车刚通电时等仪表就绪再启动 CarPlay，取消后不再推流。
+    private var autoStartDelayWorkItem: DispatchWorkItem?
     private var autoStartLastTrigger = ""
     private var lastDashboardSeen = Date()
     private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
@@ -1884,6 +1886,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false) {
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
+        autoStartDelayWorkItem?.cancel()
+        autoStartDelayWorkItem = nil
+        autoStartInProgress = false
         if !keepVehicleNavigation {
             ninebotNaviOpener.stopNavigation()
         }
@@ -3326,18 +3331,32 @@ extension ReceiverViewController {
         autoStartLastTrigger = trigger
         log(CWL("自动启动：{1} 已就绪，开始启动 CarPlay 与「{2}」投屏", [trigger, headUnitOutput.selectedTitle]))
         autoStartInProgress = true
-        toggleReceiver()
-        autoStartInProgress = false
+        // 对标 DashX“等仪表就绪再显示”：车刚通电时仪表 Wi-Fi 虽已就绪，但仪表显示还没完全起来，
+        // 立刻推流仪表收不到（App 里有 CarPlay 画面、仪表不显示，须手动断开重连一次）。
+        // 先发 0x71 打开导航投屏，让仪表先进导航模式，再等 5 秒让仪表完全启动，然后再启动 CarPlay。
         startNinebotNaviIfNeeded()
-        // 首次启动的会话仪表不显示（须手动停一次再开才显示），自动重开一次。
-        // 等 5 秒让首次会话建好，再重开，重开后仪表即显示。
-        // 默认关闭；只在设置「自动启动」里开启「自动启动后自动重开一次」时才重开。
-        guard UserDefaults.standard.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
-            self.restartCarPlay(reason: CWL("自动启动后重开一次，让仪表显示画面"))
+        autoStartDelayWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, !self.running, self.modeControl.selectedSegmentIndex == 1,
+                  let address = self.localCarPlayAddress, self.isDashboardNetwork(address) else {
+                self?.autoStartInProgress = false
+                return
+            }
+            self.toggleReceiver()
+            self.autoStartInProgress = false
             self.startNinebotNaviIfNeeded()
+            // 首次启动的会话仪表不显示（须手动停一次再开才显示），自动重开一次。
+            // 等 5 秒让首次会话建好，再重开，重开后仪表即显示。
+            // 默认关闭；只在设置「自动启动」里开启「自动启动后自动重开一次」时才重开。
+            guard UserDefaults.standard.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+                self.restartCarPlay(reason: CWL("自动启动后重开一次，让仪表显示画面"))
+                self.startNinebotNaviIfNeeded()
+            }
         }
+        autoStartDelayWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: workItem)
     }
 
     fileprivate func autoStartPage() -> SettingsPageController {
