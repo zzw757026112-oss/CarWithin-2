@@ -276,6 +276,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoStartInProgress = false
     /// 自动启动的延迟推流任务：车刚通电时等仪表就绪再启动 CarPlay，取消后不再推流。
     private var autoStartDelayWorkItem: DispatchWorkItem?
+    /// 1.0.15：等 0x71 ACK 的轮询定时器（opener 变 active = 仪表确认导航开启）。
+    private var autoStartReadyTimer: Timer?
     private var autoStartLastTrigger = ""
     private var lastDashboardSeen = Date()
     private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
@@ -1890,6 +1892,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
         autoStartDelayWorkItem?.cancel()
         autoStartDelayWorkItem = nil
+        autoStartReadyTimer?.invalidate()
+        autoStartReadyTimer = nil
         autoStartInProgress = false
         if !keepVehicleNavigation {
             ninebotNaviOpener.stopNavigation()
@@ -3335,9 +3339,13 @@ extension ReceiverViewController {
         autoStartInProgress = true
         // 对标 DashX“等仪表就绪再显示”：车刚通电时仪表 Wi-Fi 虽已就绪，但仪表显示还没完全起来，
         // 立刻推流仪表收不到（App 里有 CarPlay 画面、仪表不显示，须手动断开重连一次）。
-        // 先发 0x71 打开导航投屏，让仪表先进导航模式，再等 5 秒让仪表完全启动，然后再启动 CarPlay。
+        // 1.0.15：先发 0x71 打开导航投屏，不再固定等 5 秒，改为轮询等仪表回 0x71 ACK
+        // （ninebotNaviOpener 变 active = 仪表确认导航开启）再启动 CarPlay；10 秒没 ACK
+        // 就按老办法直接启动，绝不卡住。
         startNinebotNaviIfNeeded()
         autoStartDelayWorkItem?.cancel()
+        autoStartReadyTimer?.invalidate()
+        autoStartReadyTimer = nil
         let workItem = DispatchWorkItem { [weak self] in
             guard let self, !self.running, self.modeControl.selectedSegmentIndex == 1,
                   let address = self.localCarPlayAddress, self.isDashboardNetwork(address) else {
@@ -3358,7 +3366,16 @@ extension ReceiverViewController {
             }
         }
         autoStartDelayWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: workItem)
+        let readyDeadline = Date().addingTimeInterval(10)
+        let readyTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            if self.ninebotNaviOpener.isActive || Date() >= readyDeadline {
+                timer.invalidate()
+                self.autoStartReadyTimer = nil
+                DispatchQueue.main.async(execute: workItem)
+            }
+        }
+        autoStartReadyTimer = readyTimer
     }
 
     fileprivate func autoStartPage() -> SettingsPageController {
