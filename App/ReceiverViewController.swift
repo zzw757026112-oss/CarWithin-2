@@ -4010,7 +4010,8 @@ final class ThanksViewController: UIViewController {
             CWL("自动启动：车机蓝牙就绪后自动启动 CarPlay 与九号投屏"),
             CWL("自动重开：自动启动 5 秒后重开一次，解决首次会话仪表不显示"),
             CWL("carwithin:// 跳转：插件可直接跳转打开 CarWithin"),
-            CWL("iOS 16 适配：三处补丁，iOS 16.4.1 上正常使用")
+            CWL("iOS 16 适配：三处补丁，iOS 16.4.1 上正常使用"),
+            CWL("九号配对：配对后官方九号 App 仍可同时连接，不会互斥")
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()
