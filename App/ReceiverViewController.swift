@@ -285,6 +285,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
     private let startButton = UIButton(type: .system)
     private let manualNinebotNaviButton = UIButton(type: .system)
+    // MARK: - 镜像投屏（1.0.17）
+    /// 顶部分段切换条：本机 CarPlay | 镜像投屏。当前在哪个界面，就用哪个界面的投屏功能。
+    private let castModeControl = UISegmentedControl(items: [CWL("本机 CarPlay"), CWL("镜像投屏")])
+    /// 镜像投屏控制器：录屏扩展的启动/停止、方向与显示模式接力、与 CarPlay 互斥。
+    private let mirrorCastController = MirrorCastController()
+    /// CarPlay 的 hero 卡片（viewDidLoad 里赋值）：切换动画时与镜像卡片二选一。
+    private var heroCardView: UIStackView?
+    /// 镜像卡片（绿）：只在镜像界面显示，与 CarPlay 的 heroStack 二选一。
+    private let mirrorCard = UIStackView()
+    private let mirrorHeading = UILabel()
+    private let mirrorExplanation = UILabel()
+    private let mirrorStatusLabel = UILabel()
+    private let mirrorStartButton = UIButton(type: .system)
+    private let mirrorNaviButton = UIButton(type: .system)
+    private let mirrorRotationControl = UISegmentedControl(items: [CWL("自动"), "90°", "180°", "270°"])
+    private let mirrorDisplayModeControl = UISegmentedControl(items: [CWL("铺满"), CWL("完整"), CWL("拉伸")])
+    private let mirrorAutoStartSwitch = UISwitch()
+    /// 当前是否在镜像界面（castModeControl 选了「镜像投屏」）。
+    private var isMirrorMode: Bool { castModeControl.selectedSegmentIndex == 1 }
     private let heading = UILabel()
     private let explanation = UILabel()
     private let statusLabel = UILabel()
@@ -539,17 +558,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHint.adjustsFontForContentSizeCategory = true
         startupHint.isHidden = true
         let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
+        heroCardView = heroStack
         heroStack.axis = .vertical; heroStack.spacing = 14
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
         heroStack.backgroundColor = .secondarySystemGroupedBackground
         heroStack.layer.cornerRadius = 24; heroStack.layer.cornerCurve = .continuous
         let stack = UIStackView(arrangedSubviews: [heroStack])
+        configureMirrorUI(in: stack)
         configureSettingsControls()
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in self.applyAppearance() }
         }
         applyAppearance()
+        mirrorCastController.startPostingRelays()
         refreshVideoOutputSummary()
 
         startButton.configuration = .filled(); startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
@@ -1681,6 +1703,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func toggleReceiver() {
+        // 互斥：启动 CarPlay 前先停镜像投屏（镜像与 CarPlay 二选一）。
+        if mirrorCastController.isMirroring { mirrorCastController.stopMirror() }
         if running || waitingForNetwork {
             if !autoStartInProgress { autoStartSuppressed = true }
             stop(); return
@@ -2768,7 +2792,8 @@ extension ReceiverViewController {
                     .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
                 ]),
                 SettingsSection(CWL("支持"), [
-                    .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() }
+                    .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
+                    .page(CWL("免责声明"), icon: ("doc.text.fill", .systemGray)) { DisclaimerViewController() }
                 ])
             ]
         }
@@ -3330,6 +3355,14 @@ extension ReceiverViewController {
     }
 
     private func beginAutoStart(trigger: String) {
+        // 1.0.17：镜像自动启动开着时，车机蓝牙就绪后走镜像流程（0x71 自动发，
+        // 前台时自动弹出开播选择器），不启动 CarPlay；默认关，走原来的 CarPlay 流程。
+        if mirrorCastController.autoStartEnabled {
+            log(CWL("自动启动：{1} 已就绪，开始镜像自动启动", [trigger]))
+            mirrorCastController.autoStartMirrorIfNeeded(from: self)
+            autoStartInProgress = false
+            return
+        }
         modeChanged()
         if outputMode == .ninebot, (ninebotAddressField.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
             ninebotAddressField.text = "192.168.1.1"
@@ -3505,6 +3538,206 @@ extension ReceiverViewController {
 
     private func refreshManualNinebotNaviButton() {
         manualNinebotNaviButton.isHidden = outputMode != .ninebot
+    }
+
+    // MARK: - 镜像投屏界面（1.0.17）
+
+    /// 顶上分段切换条「本机 CarPlay | 镜像投屏」+ 绿色镜像卡片。
+    /// 切换条与顶栏固定不动，只有白条在条内滑动；下面的卡片用翻页动画切换。
+    private func configureMirrorUI(in stack: UIStackView) {
+        castModeControl.selectedSegmentIndex = 0
+        castModeControl.addTarget(self, action: #selector(castModeChanged), for: .valueChanged)
+        stack.insertArrangedSubview(castModeControl, at: 0)
+
+        // 镜像卡片：与 CarPlay 的 heroStack 同款圆角卡片，全绿。
+        let mirrorGreen = UIColor(red: 52/255, green: 199/255, blue: 89/255, alpha: 1)
+        let mirrorIcon = UIImageView(image: UIImage(systemName: "rectangle.on.rectangle"))
+        mirrorIcon.tintColor = mirrorGreen
+        mirrorIcon.contentMode = .scaleAspectFit
+        mirrorIcon.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        mirrorIcon.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        mirrorHeading.font = .systemFont(ofSize: 32, weight: .bold)
+        mirrorHeading.numberOfLines = 0
+        mirrorHeading.adjustsFontForContentSizeCategory = true
+        mirrorHeading.lineBreakMode = .byWordWrapping
+        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            let text = NSMutableAttributedString(string: CWL("镜像投屏"))
+            text.append(NSAttributedString(string: "（\(version)）", attributes: [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold),
+                .foregroundColor: UIColor.secondaryLabel
+            ]))
+            mirrorHeading.attributedText = text
+        } else {
+            mirrorHeading.text = CWL("镜像投屏")
+        }
+        let mirrorTitleStack = UIStackView(arrangedSubviews: [mirrorIcon, mirrorHeading])
+        mirrorTitleStack.axis = .horizontal; mirrorTitleStack.alignment = .center; mirrorTitleStack.spacing = 14
+        mirrorExplanation.font = .preferredFont(forTextStyle: .body)
+        mirrorExplanation.textColor = .secondaryLabel; mirrorExplanation.numberOfLines = 0
+        mirrorExplanation.adjustsFontForContentSizeCategory = true
+        mirrorExplanation.lineBreakMode = .byWordWrapping
+        mirrorExplanation.text = CWL("整块 iPhone 屏幕投到仪表，任何 App、视频、导航都能显示。先点「打开导航投屏」让仪表进接收态，再点「开始镜像投屏」。")
+        let mirrorStatusIcon = UIImageView(image: UIImage(systemName: "circle.fill"))
+        mirrorStatusIcon.tintColor = mirrorGreen
+        mirrorStatusIcon.contentMode = .scaleAspectFit
+        mirrorStatusIcon.widthAnchor.constraint(equalToConstant: 9).isActive = true
+        mirrorStatusIcon.heightAnchor.constraint(equalToConstant: 9).isActive = true
+        mirrorStatusLabel.font = .preferredFont(forTextStyle: .headline); mirrorStatusLabel.numberOfLines = 0
+        mirrorStatusLabel.textColor = mirrorGreen
+        mirrorStatusLabel.text = CWL("准备就绪")
+        let mirrorStatusRow = UIStackView(arrangedSubviews: [mirrorStatusIcon, mirrorStatusLabel])
+        mirrorStatusRow.axis = .horizontal; mirrorStatusRow.alignment = .center; mirrorStatusRow.spacing = 8
+        mirrorStatusRow.isLayoutMarginsRelativeArrangement = true
+        mirrorStatusRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
+        mirrorStatusRow.backgroundColor = mirrorGreen.withAlphaComponent(0.1)
+        mirrorStatusRow.layer.cornerRadius = 12; mirrorStatusRow.layer.cornerCurve = .continuous
+
+        mirrorStartButton.configuration = .filled()
+        mirrorStartButton.setTitle(CWL("开始镜像投屏"), for: .normal)
+        mirrorStartButton.addTarget(self, action: #selector(mirrorStartTapped), for: .touchUpInside)
+        mirrorStartButton.configuration?.cornerStyle = .large
+        mirrorStartButton.configuration?.baseBackgroundColor = mirrorGreen
+        mirrorStartButton.configuration?.image = UIImage(systemName: "play.fill")
+        mirrorStartButton.configuration?.imagePadding = 8
+        mirrorStartButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
+        mirrorNaviButton.configuration = .filled()
+        mirrorNaviButton.setTitle(CWL("打开导航投屏"), for: .normal)
+        mirrorNaviButton.addTarget(self, action: #selector(mirrorNaviTapped), for: .touchUpInside)
+        mirrorNaviButton.configuration?.cornerStyle = .large
+        mirrorNaviButton.configuration?.baseBackgroundColor = mirrorGreen
+        mirrorNaviButton.configuration?.image = UIImage(systemName: "play.circle.fill")
+        mirrorNaviButton.configuration?.imagePadding = 8
+        mirrorNaviButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 24, bottom: 14, trailing: 24)
+
+        // 镜像设置：方向 + 显示模式 + 自动启动。
+        let rotationTitle = UILabel()
+        rotationTitle.text = CWL("方向")
+        rotationTitle.font = .preferredFont(forTextStyle: .headline)
+        mirrorRotationControl.selectedSegmentIndex = [0, 90, 180, 270].firstIndex(of: mirrorCastController.rotationDegrees) ?? 0
+        mirrorRotationControl.addTarget(self, action: #selector(mirrorRotationChanged), for: .valueChanged)
+        let rotationRow = UIStackView(arrangedSubviews: [rotationTitle, mirrorRotationControl])
+        rotationRow.axis = .vertical; rotationRow.spacing = 8
+        let fitTitle = UILabel()
+        fitTitle.text = CWL("显示模式")
+        fitTitle.font = .preferredFont(forTextStyle: .headline)
+        mirrorDisplayModeControl.selectedSegmentIndex = mirrorCastController.displayMode
+        mirrorDisplayModeControl.addTarget(self, action: #selector(mirrorDisplayModeChanged), for: .valueChanged)
+        let fitRow = UIStackView(arrangedSubviews: [fitTitle, mirrorDisplayModeControl])
+        fitRow.axis = .vertical; fitRow.spacing = 8
+        let fitHint = UILabel()
+        fitHint.text = CWL("铺满裁掉两边约 9%，完整留上下黑边，拉伸略压扁。")
+        fitHint.font = .preferredFont(forTextStyle: .footnote); fitHint.textColor = .secondaryLabel; fitHint.numberOfLines = 0
+        let autoTitle = UILabel()
+        autoTitle.text = CWL("镜像自动启动")
+        autoTitle.font = .preferredFont(forTextStyle: .headline)
+        let autoHint = UILabel()
+        autoHint.text = CWL("车机蓝牙就绪后自动发 0x71 开导航投屏，并弹出开播选择器（iOS 要求点一下确认才能开播）。")
+        autoHint.font = .preferredFont(forTextStyle: .footnote); autoHint.textColor = .secondaryLabel; autoHint.numberOfLines = 0
+        mirrorAutoStartSwitch.isOn = mirrorCastController.autoStartEnabled
+        mirrorAutoStartSwitch.addTarget(self, action: #selector(mirrorAutoStartChanged), for: .valueChanged)
+        let autoRow = UIStackView(arrangedSubviews: [autoTitle, mirrorAutoStartSwitch])
+        autoRow.axis = .horizontal; autoRow.alignment = .center
+        autoRow.distribution = .equalSpacing
+
+        mirrorCard.addArrangedSubview(mirrorTitleStack)
+        mirrorCard.addArrangedSubview(mirrorExplanation)
+        mirrorCard.addArrangedSubview(mirrorStatusRow)
+        mirrorCard.addArrangedSubview(mirrorStartButton)
+        mirrorCard.addArrangedSubview(mirrorNaviButton)
+        mirrorCard.addArrangedSubview(rotationRow)
+        mirrorCard.addArrangedSubview(fitRow)
+        mirrorCard.addArrangedSubview(fitHint)
+        mirrorCard.addArrangedSubview(autoRow)
+        mirrorCard.addArrangedSubview(autoHint)
+        mirrorCard.axis = .vertical; mirrorCard.spacing = 14
+        mirrorCard.isLayoutMarginsRelativeArrangement = true
+        mirrorCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
+        mirrorCard.backgroundColor = .secondarySystemGroupedBackground
+        mirrorCard.layer.cornerRadius = 24; mirrorCard.layer.cornerCurve = .continuous
+        mirrorCard.isHidden = true
+        stack.insertArrangedSubview(mirrorCard, at: 2)
+
+        // 镜像控制器回调：状态变化刷新按钮与状态文字；要停 CarPlay 时由这里停。
+        mirrorCastController.onStateChanged = { [weak self] mirroring in
+            guard let self else { return }
+            self.mirrorStartButton.setTitle(mirroring ? CWL("停止镜像投屏") : CWL("开始镜像投屏"), for: .normal)
+            self.mirrorStatusLabel.text = mirroring ? CWL("正在镜像投屏") : CWL("准备就绪")
+        }
+        mirrorCastController.onError = { [weak self] message in
+            self?.mirrorStatusLabel.text = message
+        }
+        mirrorCastController.onRequestStopCarPlay = { [weak self] in
+            guard let self, self.running else { return }
+            self.stop()
+        }
+        mirrorCastController.onRequestOpenNavigation = { [weak self] in
+            // 自动发 0x71（开播时 / 镜像自动启动时）：走 startNinebotNaviIfNeeded，
+            // 只在开了「自动启动后自动打开导航投屏」且当前输出是九号时才发，不弹框。
+            self?.startNinebotNaviIfNeeded()
+        }
+    }
+
+    /// 切换条点选：翻页动画切卡片（旧卡片横向压扁翻过去，新卡片从中间横向展开），
+    /// 顶栏与切换条外框固定不动，只有切换条里的白条在条内滑动。
+    @objc private func castModeChanged() {
+        guard let heroCard = heroCardView else {
+            applyCastMode()
+            return
+        }
+        let toMirror = isMirrorMode
+        let outgoing: UIView = toMirror ? heroCard : mirrorCard
+        let incoming: UIView = toMirror ? mirrorCard : heroCard
+        // 齿轮颜色跟着界面走：镜像全绿（含齿轮），CarPlay 全蓝。
+        navigationItem.rightBarButtonItem?.tintColor = toMirror
+            ? UIColor(red: 52/255, green: 199/255, blue: 89/255, alpha: 1) : nil
+        UIView.animate(withDuration: 0.22, animations: {
+            outgoing.transform = CGAffineTransform(scaleX: 0.001, y: 1)
+        }, completion: { _ in
+            outgoing.isHidden = true
+            outgoing.transform = .identity
+            incoming.isHidden = false
+            incoming.transform = CGAffineTransform(scaleX: 0.001, y: 1)
+            UIView.animate(withDuration: 0.25, animations: {
+                incoming.transform = .identity
+            })
+        })
+    }
+
+    /// 按当前切换条刷新：镜像界面显示镜像卡片、隐藏 CarPlay 卡片，反之亦然。
+    private func applyCastMode() {
+        guard let heroCard = heroCardView else { return }
+        let toMirror = isMirrorMode
+        heroCard.isHidden = toMirror
+        mirrorCard.isHidden = !toMirror
+        navigationItem.rightBarButtonItem?.tintColor = toMirror
+            ? UIColor(red: 52/255, green: 199/255, blue: 89/255, alpha: 1) : nil
+    }
+
+    @objc private func mirrorStartTapped() {
+        if mirrorCastController.isMirroring {
+            mirrorCastController.stopMirror()
+            return
+        }
+        // 互斥：开始镜像前若 CarPlay 在跑，先停 CarPlay（onRequestStopCarPlay 也会再停一次，双保险）。
+        if running { stop() }
+        mirrorCastController.startMirror(from: self)
+    }
+
+    @objc private func mirrorNaviTapped() {
+        openNinebotNaviManually()
+    }
+
+    @objc private func mirrorRotationChanged() {
+        let degrees = [0, 90, 180, 270][mirrorRotationControl.selectedSegmentIndex]
+        mirrorCastController.rotationDegrees = degrees
+    }
+
+    @objc private func mirrorDisplayModeChanged() {
+        mirrorCastController.displayMode = mirrorDisplayModeControl.selectedSegmentIndex
+    }
+
+    @objc private func mirrorAutoStartChanged() {
+        mirrorCastController.autoStartEnabled = mirrorAutoStartSwitch.isOn
     }
 
     private func pairNinebotVehicle() {
@@ -4090,7 +4323,8 @@ final class ThanksViewController: UIViewController {
             CWL("自动重开：自动启动 5 秒后重开一次，解决首次会话仪表不显示"),
             CWL("carwithin:// 跳转：插件可直接跳转打开 CarWithin"),
             CWL("iOS 16 适配：三处补丁，iOS 16.4.1 上正常使用"),
-            CWL("九号配对：配对后官方九号 App 仍可同时连接，不会互斥")
+            CWL("九号配对：配对后官方九号 App 仍可同时连接，不会互斥"),
+            CWL("镜像投屏：整块 iPhone 屏幕投到仪表，任何 App、视频、导航都能显示")
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()

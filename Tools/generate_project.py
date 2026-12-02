@@ -25,7 +25,10 @@ def uid(name): return hashlib.sha1(name.encode()).hexdigest()[:24].upper()
 def q(value): return json.dumps(str(value))
 objects = []
 def add(key, value): objects.append(f'{uid(key)} = {{ {value} }};'); return uid(key)
-sources = sorted([*root.glob('App/*.swift'), *root.glob('App/*.m'), *root.glob('App/*.c'), *(root / 'Sources/TDSCarKitCore').rglob('*.swift'), *root.glob('Sources/CTDSCarKitCrypto/*.c')])
+sources = sorted([*root.glob('App/*.swift'), *root.glob('App/*.m'), *root.glob('App/*.c'), *(root / 'Sources/TDSCarKitCore').rglob('*.swift'), *root.glob('Sources/CTDSCarKitCrypto/*.c'),
+# 1.0.17：方向与显示模式接力（Darwin 通知）主 App 也要编一份（发的那边），
+# 扩展里是收的那边；两边各有一份静态状态，靠通知名字通信，不共享内存。
+*root.glob('Broadcast/OrientationRelay.swift'), *root.glob('Broadcast/DisplayFitRelay.swift')])
 refs = []; builds = []
 for path in sources:
     relative = str(path.relative_to(root))
@@ -137,8 +140,50 @@ for path in sorted(root.glob('App/BundledIdentity/*')):
     refs.append(ref)
     resource_builds.append(add('build:'+relative, f'isa = PBXBuildFile; fileRef = {ref};'))
 product = add('product', 'isa = PBXFileReference; explicitFileType = wrapper.application; path = TDSCarKit.app; sourceTree = BUILT_PRODUCTS_DIR;')
-products = add('products', f'isa = PBXGroup; name = Products; children = ({product},); sourceTree = "<group>";')
-add('group', f'isa = PBXGroup; children = ({",".join(refs + [products])},); sourceTree = "<group>";')
+# 1.0.17：屏幕镜像录屏广播扩展（Broadcast/）。扩展自发现仪表，不需要 App Groups。
+# 扩展 target 叫 ScreenCast，bundle id = 主 App bundle id + .screencast。
+_bcast_sources = sorted(root.glob('Broadcast/*.swift'))
+_bcast_refs = []; _bcast_builds = []
+for _path in _bcast_sources:
+    _relative = str(_path.relative_to(root))
+    _ref = add('bcast-ref:'+_relative, f'isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = {q(_relative)}; sourceTree = "<group>";')
+    _bcast_refs.append(_ref)
+    _bcast_builds.append(add('bcast-build:'+_relative, f'isa = PBXBuildFile; fileRef = {_ref};'))
+_bcast_plist = add('bcast-plist', 'isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Broadcast/Info.plist"; sourceTree = "<group>";')
+_bcast_product = add('bcast-product', 'isa = PBXFileReference; explicitFileType = wrapper.app-extension; path = ScreenCast.appex; sourceTree = BUILT_PRODUCTS_DIR;')
+_bcast_embed_file = add('bcast-embed-file', f'isa = PBXBuildFile; fileRef = {_bcast_product}; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, );}};')
+_bcast_embed = add('bcast-embed', f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = ({_bcast_embed_file},); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0;')
+add('bcast-sources', f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(_bcast_builds)},); runOnlyForDeploymentPostprocessing = 0;')
+add('bcast-frameworks', 'isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;')
+add('bcast-resources', 'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;')
+# 扩展 bundle id 跟着主 App 走（环境变量 TDS_BUNDLE_IDENTIFIER，缺省 local.tds.carkit）。
+_bcast_base = os.environ.get('TDS_BUNDLE_IDENTIFIER') or local_settings.get('Release', {}).get('PRODUCT_BUNDLE_IDENTIFIER') or 'local.tds.carkit'
+_bcast_configs = []
+for _name in ['Debug', 'Release']:
+    _settings = {
+        'PRODUCT_NAME': 'ScreenCast',
+        'PRODUCT_BUNDLE_IDENTIFIER': _bcast_base + '.screencast',
+        'SWIFT_VERSION': '5.0',
+        'IPHONEOS_DEPLOYMENT_TARGET': '16.0',
+        'TARGETED_DEVICE_FAMILY': '1,2',
+        'SDKROOT': 'iphoneos',
+        'SUPPORTED_PLATFORMS': 'iphoneos',
+        'INFOPLIST_FILE': 'Broadcast/Info.plist',
+        'GENERATE_INFOPLIST_FILE': 'NO',
+        'CODE_SIGN_STYLE': 'Automatic',
+        'APPLICATION_EXTENSION_API_ONLY': 'YES',
+        'SKIP_INSTALL': 'YES',
+        'CLANG_ENABLE_MODULES': 'YES',
+        'CLANG_ENABLE_OBJC_ARC': 'YES',
+        'SWIFT_OPTIMIZATION_LEVEL': '-O',
+        'DEBUG_INFORMATION_FORMAT': 'dwarf',
+        'SWIFT_ACTIVE_COMPILATION_CONDITIONS': 'DEBUG' if _name == 'Debug' else '',
+    }
+    _bcast_configs.append(add('bcast-'+_name, 'isa = XCBuildConfiguration; name = '+_name+'; buildSettings = {'+' '.join(f'{k} = {q(v)};' for k,v in _settings.items())+'};'))
+add('bcast-configs', f'isa = XCConfigurationList; buildConfigurations = ({",".join(_bcast_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
+add('bcast-target', f'isa = PBXNativeTarget; name = ScreenCast; productName = ScreenCast; productReference = {_bcast_product}; productType = "com.apple.product-type.app-extension"; buildConfigurationList = {uid("bcast-configs")}; buildPhases = ({uid("bcast-sources")},{uid("bcast-frameworks")},{uid("bcast-resources")},); buildRules = (); dependencies = ();')
+products = add('products', f'isa = PBXGroup; name = Products; children = ({product},{_bcast_product},); sourceTree = "<group>";')
+add('group', f'isa = PBXGroup; children = ({",".join(refs + _bcast_refs + [_bcast_plist] + [products])},); sourceTree = "<group>";')
 add('sources', f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(builds)},); runOnlyForDeploymentPostprocessing = 0;')
 add('resources', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(resource_builds)},); runOnlyForDeploymentPostprocessing = 0;')
 add('frameworks', 'isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;')
@@ -166,14 +211,18 @@ for scope in ['project','target']:
         if scope=='target': settings.update({'SWIFT_OPTIMIZATION_LEVEL':'-O','DEBUG_INFORMATION_FORMAT':'dwarf','SWIFT_ACTIVE_COMPILATION_CONDITIONS':'DEBUG' if name=='Debug' else ''})
         configs.append(add(scope+name, 'isa = XCBuildConfiguration; name = '+name+'; buildSettings = {'+' '.join(f'{k} = {q(v)};' for k,v in settings.items())+'};'))
     add(scope+'configs', f'isa = XCConfigurationList; buildConfigurations = ({",".join(configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
-add('target',f'isa = PBXNativeTarget; name = TDSCarKit; productName = TDSCarKit; productReference = {product}; productType = "com.apple.product-type.application"; buildConfigurationList = {uid("targetconfigs")}; buildPhases = ({uid("sources")},{uid("frameworks")},{uid("resources")},); buildRules = (); dependencies = ();')
-add('project',f'isa = PBXProject; attributes = {{ LastUpgradeCheck = 1600; }}; buildConfigurationList = {uid("projectconfigs")}; compatibilityVersion = "Xcode 14.0"; developmentRegion = "zh-Hans"; knownRegions = ("zh-Hans", en, Base); mainGroup = {uid("group")}; productRefGroup = {products}; projectDirPath = ""; projectRoot = ""; targets = ({uid("target")},);')
+_bcast_proxy = add('bcast-proxy', f'isa = PBXContainerItemProxy; containerPortal = {uid("project")}; proxyType = 1; remoteGlobalIDString = {uid("bcast-target")}; remoteInfo = ScreenCast;')
+_bcast_dep = add('bcast-dep', f'isa = PBXTargetDependency; target = {uid("bcast-target")}; targetProxy = {_bcast_proxy};')
+add('target',f'isa = PBXNativeTarget; name = TDSCarKit; productName = TDSCarKit; productReference = {product}; productType = "com.apple.product-type.application"; buildConfigurationList = {uid("targetconfigs")}; buildPhases = ({uid("sources")},{uid("frameworks")},{uid("resources")},{uid("bcast-embed")},); buildRules = (); dependencies = ({_bcast_dep},);')
+add('project',f'isa = PBXProject; attributes = {{ LastUpgradeCheck = 1600; }}; buildConfigurationList = {uid("projectconfigs")}; compatibilityVersion = "Xcode 14.0"; developmentRegion = "zh-Hans"; knownRegions = ("zh-Hans", en, Base); mainGroup = {uid("group")}; productRefGroup = {products}; projectDirPath = ""; projectRoot = ""; targets = ({uid("target")},{uid("bcast-target")},);')
 (project/'project.pbxproj').write_text('// !$*UTF8*$!\n{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {\n'+'\n'.join(objects)+f'\n}}; rootObject = {uid("project")}; }}\n')
 schemes=project/'xcshareddata/xcschemes';schemes.mkdir(parents=True,exist_ok=True)
 reference=f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{uid("target")}" BuildableName="TDSCarKit.app" BlueprintName="TDSCarKit" ReferencedContainer="container:TDSCarKit.xcodeproj"/>'
+# 1.0.17：scheme 里也显式编 ScreenCast 扩展（隐式依赖本就会编，显式更稳）。
+bcast_reference=f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{uid("bcast-target")}" BuildableName="ScreenCast.appex" BlueprintName="ScreenCast" ReferencedContainer="container:TDSCarKit.xcodeproj"/>'
 (schemes/'TDSCarKit.xcscheme').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <Scheme LastUpgradeVersion="1600" version="1.3">
-<BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES"><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">{reference}</BuildActionEntry></BuildActionEntries></BuildAction>
+<BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES"><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">{reference}</BuildActionEntry><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">{bcast_reference}</BuildActionEntry></BuildActionEntries></BuildAction>
 <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" allowLocationSimulation="YES"><BuildableProductRunnable runnableDebuggingMode="0">{reference}</BuildableProductRunnable></LaunchAction>
 <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" savedToolIdentifier="" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES"><BuildableProductRunnable runnableDebuggingMode="0">{reference}</BuildableProductRunnable></ProfileAction>
 <AnalyzeAction buildConfiguration="Debug"/><ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>

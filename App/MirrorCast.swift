@@ -1,0 +1,182 @@
+import ReplayKit
+import UIKit
+
+/// 镜像投屏控制器（1.0.17 新增）：主 App 侧管理录屏广播扩展的启动/停止。
+///
+/// 机制：iOS 录屏广播扩展（Broadcast/，ScreenCast target）是独立进程，
+/// 由系统录屏框架拉起。主 App 用 RPBroadcastActivityViewController 弹出
+/// 开播选择器，用户选 CarWithin 后拿到 RPBroadcastController，再调
+/// startBroadcast 开始推流；finishBroadcast 停止。
+///
+/// iOS 限制（回報过用户）：开播必须用户点一下确认，App 不能零点击编程
+/// 拉起扩展。所以「镜像自动启动」是半自动：车机蓝牙就绪后自动发 0x71
+/// 开导航投屏（不用用户动手），再自动弹出开播选择器，用户点一下
+/// 「开始直播」即开播。App 在后台时弹不出选择器，那时只发 0x71，
+/// 等用户回到前台再手动点「开始镜像投屏」。
+///
+/// 互斥：镜像与 CarPlay 二选一。开始镜像时若 CarPlay 在跑，先停 CarPlay；
+/// 启动 CarPlay 时若镜像在跑，先停镜像。只停对方的推流，不碰蓝牙/配对/0x71。
+final class MirrorCastController: NSObject {
+    /// 录屏扩展 bundle id（与 ScreenCast target 的 PRODUCT_BUNDLE_IDENTIFIER 一致）。
+    static let extensionBundleID = "com.hanlinzhou.SameDeviceCarPlayPoC.screencast"
+
+    /// 镜像方向 UserDefaults key：0=自动，90/180/270=手动指定。
+    static let rotationKey = "carwithin.mirror.rotation"
+    /// 显示模式 UserDefaults key：0 铺满 / 1 完整 / 2 拉伸。
+    static let displayModeKey = "carwithin.mirror.displayMode"
+    /// 镜像自动启动开关 UserDefaults key（默认关）。
+    static let autoStartKey = "carwithin.mirror.autoStart"
+
+    /// 当前是否在镜像（开播已确认开始）。
+    private(set) var isMirroring = false
+    /// 开播控制器（有它才能编程停止；用户从控制中心停播时由 delegate 回调清掉）。
+    private var broadcastController: RPBroadcastController?
+
+    /// 状态变化回调（主线程）：镜像开/停时刷新首页按钮与状态文字。
+    var onStateChanged: ((Bool) -> Void)?
+    /// 开播失败回调（主线程）：把原因显示给用户。
+    var onError: ((String) -> Void)?
+    /// 需要停 CarPlay 时的回调（主线程）：由 ReceiverViewController 接管。
+    var onRequestStopCarPlay: (() -> Void)?
+    /// 需要发 0x71 开导航投屏时的回调（主线程）：由 ReceiverViewController 接管。
+    var onRequestOpenNavigation: (() -> Void)?
+
+    /// 镜像方向：0=自动，90/180/270=手动指定。改了立刻经 Darwin 通知发给扩展。
+    var rotationDegrees: Int {
+        get { UserDefaults.standard.integer(forKey: Self.rotationKey) }
+        set {
+            let clamped = [0, 90, 180, 270].contains(newValue) ? newValue : 0
+            UserDefaults.standard.set(clamped, forKey: Self.rotationKey)
+            OrientationRelay.setManualRotation(clamped)
+        }
+    }
+
+    /// 显示模式：0 铺满 / 1 完整 / 2 拉伸。改了立刻经 Darwin 通知发给扩展。
+    var displayMode: Int {
+        get { UserDefaults.standard.integer(forKey: Self.displayModeKey) }
+        set {
+            let clamped = min(max(newValue, 0), 2)
+            UserDefaults.standard.set(clamped, forKey: Self.displayModeKey)
+            DisplayFitRelay.setMode(clamped)
+        }
+    }
+
+    /// 镜像自动启动开关（默认关）。
+    var autoStartEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.autoStartKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.autoStartKey) }
+    }
+
+    /// 主 App 启动时调一次：开始发方向与显示模式（每 2 秒重发，扩展晚启动也能学会）。
+    func startPostingRelays() {
+        OrientationRelay.startPosting()
+        DisplayFitRelay.startPosting()
+        // 把存好的方向与模式立刻发一次（startPosting 内部会读 UserDefaults 发模式；
+        // 方向由 postCurrent 发当前设备方向，手动方向由 postManualRotation 发存好的值）。
+        OrientationRelay.setManualRotation(rotationDegrees)
+        DisplayFitRelay.setMode(displayMode)
+    }
+
+    // MARK: - 手动启动 / 停止
+
+    /// 点「开始镜像投屏」：弹出系统开播选择器，用户选 CarWithin 后开始推流。
+    /// 开始前先请对方停 CarPlay（互斥），开始后自动发 0x71 开导航投屏。
+    func startMirror(from presenter: UIViewController) {
+        guard !isMirroring else { return }
+        let activityVC = RPBroadcastActivityViewController()
+        activityVC.delegate = self
+        presenter.present(activityVC, animated: true)
+    }
+
+    /// 点「停止镜像投屏」：经 RPBroadcastController 停止推流。
+    /// 没有 controller（例如用户从控制中心开的播）时什么都不做，
+    /// 用户从控制中心长按屏幕录制停止即可。
+    func stopMirror() {
+        guard let controller = broadcastController else { return }
+        controller.finishBroadcast { [weak self] error in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                if let error {
+                    self.onError?(CWL("停止镜像失败：{1}", [error.localizedDescription]))
+                    return
+                }
+                self.setMirroring(false)
+            }
+        }
+    }
+
+    // MARK: - 自动启动（半自动）
+
+    /// 车机蓝牙就绪时由自动启动流程调（与 CarPlay 自动启动同一触发）。
+    /// 0x71 不管前后台都自动发（BLE 后台可用）；开播选择器只有 App 在前台
+    /// 时才能弹出来——后台时只发 0x71，返回 false，调用方不要再弹，
+    /// 也不要因此去启动 CarPlay（用户要的是镜像），等用户回前台手动点。
+    /// 返回 true 表示已弹出选择器（等用户点确认）。
+    @discardableResult
+    func autoStartMirrorIfNeeded(from presenter: UIViewController) -> Bool {
+        guard autoStartEnabled, !isMirroring else { return false }
+        onRequestOpenNavigation?()
+        guard UIApplication.shared.applicationState == .active else { return false }
+        startMirror(from: presenter)
+        return true
+    }
+
+    // MARK: - 内部
+
+    private func setMirroring(_ mirroring: Bool) {
+        guard isMirroring != mirroring else { return }
+        isMirroring = mirroring
+        if !mirroring { broadcastController = nil }
+        onStateChanged?(mirroring)
+    }
+}
+
+// MARK: - RPBroadcastActivityViewControllerDelegate
+
+extension MirrorCastController: RPBroadcastActivityViewControllerDelegate {
+    func broadcastActivityViewController(_ broadcastActivityViewController: RPBroadcastActivityViewController,
+                                         didFinishWithBroadcastController broadcastController: RPBroadcastController?,
+                                         error: Error?) {
+        broadcastActivityViewController.dismiss(animated: true)
+        if let error {
+            onError?(CWL("打开镜像失败：{1}", [error.localizedDescription]))
+            return
+        }
+        guard let broadcastController else { return }
+        self.broadcastController = broadcastController
+        broadcastController.delegate = self
+        // 互斥：镜像开始前先停 CarPlay。
+        onRequestStopCarPlay?()
+        broadcastController.startBroadcast { [weak self] error in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                if let error {
+                    self.onError?(CWL("开始镜像失败：{1}", [error.localizedDescription]))
+                    self.broadcastController = nil
+                    return
+                }
+                self.setMirroring(true)
+                // 仪表须先进投屏接收态才回 RTCP pong；0x71 打开导航投屏即进入接收态。
+                self.onRequestOpenNavigation?()
+            }
+        }
+    }
+}
+
+// MARK: - RPBroadcastControllerDelegate
+
+extension MirrorCastController: RPBroadcastControllerDelegate {
+    func broadcastController(_ broadcastController: RPBroadcastController,
+                             didFinishWithError error: Error?) {
+        DispatchQueue.main.async { [weak self] in
+            self?.setMirroring(false)
+            if let error {
+                self?.onError?(CWL("镜像已停止：{1}", [error.localizedDescription]))
+            }
+        }
+    }
+
+    func broadcastController(_ broadcastController: RPBroadcastController,
+                             didUpdateServiceInfo serviceInfo: [String: NSCoding & NSObjectProtocol]) {
+    }
+}

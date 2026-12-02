@@ -293,6 +293,45 @@ final class SupportInformationViewController: UITableViewController {
     }
 }
 
+/// 免责声明：设置页「支持」栏里的「免责声明」行点进去看全文（1.0.17 新增）。
+/// 7 条全文由用户 2026-12-02 确认，第 2 条含原作者 xmz28 致谢与责任划分。
+final class DisclaimerViewController: UITableViewController {
+    private let items: [String] = [
+        CWL("本应用为个人开发的非官方软件，与 Apple、九号公司（Ninebot）及 Segway 等厂商均无任何关联，未获得其授权、认可或背书。CarPlay、iPhone 等商标归其各自权利人所有。"),
+        CWL("本应用基于原作者 xmz28 的开源项目 CarWithin 修改而来，在此向原作者致谢。原作者不对本修改版的功能、行为与后果承担任何责任。"),
+        CWL("本应用提供的 CarPlay 投屏、镜像投屏、蓝牙连接等功能均通过非官方方式实现，可能存在不稳定、失效或与车辆系统不兼容的情况。因使用本应用造成的设备故障、数据丢失、车辆或仪表异常等一切后果，由用户自行承担。"),
+        CWL("骑行或驾驶过程中请勿操作手机，请严格遵守交通法规。因使用本应用时分心或操作不当导致的交通事故、财产损失或人身伤害，作者不承担任何责任。"),
+        CWL("本应用按“现状”提供，不作任何明示或暗示的担保。作者不对因使用或无法使用本应用而产生的任何直接或间接损失负责。"),
+        CWL("请确保您的使用方式符合所在国家或地区的法律法规。如当地法规禁止此类改装、投屏或设备连接行为，请勿使用本应用。"),
+        CWL("本应用不收集、不上传您的个人信息。蓝牙配对密钥等敏感信息仅保存在您的设备本地。")
+    ]
+    init() { super.init(style: .insetGrouped); title = CWL("免责声明") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.largeTitleDisplayMode = .never
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 120
+    }
+    override func numberOfSections(in tableView: UITableView) -> Int { items.count }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        CWL("第 {1} 条", [String(section + 1)])
+    }
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        var content = cell.defaultContentConfiguration()
+        content.textProperties.font = .preferredFont(forTextStyle: .body)
+        content.textProperties.numberOfLines = 0
+        content.text = items[indexPath.section]
+        content.directionalLayoutMargins.top = 12
+        content.directionalLayoutMargins.bottom = 12
+        cell.contentConfiguration = content
+        return cell
+    }
+}
+
 /// Offline payment cards and the same compact list used by the About page.
 final class DeveloperSupportViewController: UITableViewController {
     private var savingQRCode = false
