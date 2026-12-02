@@ -278,6 +278,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoStartDelayWorkItem: DispatchWorkItem?
     /// 1.0.15：等 0x71 ACK 的轮询定时器（opener 变 active = 仪表确认导航开启）。
     private var autoStartReadyTimer: Timer?
+    /// 1.0.16：自动开导航投屏失败后的重试定时器（每 3 秒重发一次 0x71，最多 10 次）。
+    private var autoStartNaviRetryTimer: Timer?
     private var autoStartLastTrigger = ""
     private var lastDashboardSeen = Date()
     private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
@@ -1894,6 +1896,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoStartDelayWorkItem = nil
         autoStartReadyTimer?.invalidate()
         autoStartReadyTimer = nil
+        autoStartNaviRetryTimer?.invalidate()
+        autoStartNaviRetryTimer = nil
         autoStartInProgress = false
         if !keepVehicleNavigation {
             ninebotNaviOpener.stopNavigation()
@@ -3342,10 +3346,15 @@ extension ReceiverViewController {
         // 1.0.15：先发 0x71 打开导航投屏，不再固定等 5 秒，改为轮询等仪表回 0x71 ACK
         // （ninebotNaviOpener 变 active = 仪表确认导航开启）再启动 CarPlay；10 秒没 ACK
         // 就按老办法直接启动，绝不卡住。
+        // 1.0.16：实测 1.0.15 自动开导航仍失败（两个顺序都一样，每次都得手动点）——车刚通电
+        // 时 BLE 未就绪，首次 0x71 发出去车收不到、无 ACK，10 秒超时后 CarPlay 照常启动但
+        // 仪表不显示。改法：CarPlay 启动后继续每 3 秒重试开导航（最多 10 次），直到仪表确认。
         startNinebotNaviIfNeeded()
         autoStartDelayWorkItem?.cancel()
         autoStartReadyTimer?.invalidate()
         autoStartReadyTimer = nil
+        autoStartNaviRetryTimer?.invalidate()
+        autoStartNaviRetryTimer = nil
         let workItem = DispatchWorkItem { [weak self] in
             guard let self, !self.running, self.modeControl.selectedSegmentIndex == 1,
                   let address = self.localCarPlayAddress, self.isDashboardNetwork(address) else {
@@ -3355,6 +3364,24 @@ extension ReceiverViewController {
             self.toggleReceiver()
             self.autoStartInProgress = false
             self.startNinebotNaviIfNeeded()
+            // 1.0.16：自动开导航投屏可能因车机 BLE 未就绪而失败（首次 0x71 发出去车收不到，
+            // 无 ACK、10 秒超时后 CarPlay 照常启动但仪表不显示）。CarPlay 启动后继续每 3 秒
+            // 重试一次开导航，直到仪表确认（isActive）或重试 10 次（30 秒）为止，用户再也
+            // 不用每次手动点「手动打开导航投屏」。
+            self.autoStartNaviRetryTimer?.invalidate()
+            var naviRetries = 0
+            let naviTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                if self.ninebotNaviOpener.isActive || naviRetries >= 10 || !self.running {
+                    timer.invalidate()
+                    if self.autoStartNaviRetryTimer === timer { self.autoStartNaviRetryTimer = nil }
+                    return
+                }
+                naviRetries += 1
+                self.log(CWL("自动开导航投屏重试 {1}/10", [String(naviRetries)]))
+                self.startNinebotNaviIfNeeded()
+            }
+            self.autoStartNaviRetryTimer = naviTimer
             // 首次启动的会话仪表不显示（须手动停一次再开才显示），自动重开一次。
             // 等 5 秒让首次会话建好，再重开，重开后仪表即显示。
             // 默认关闭；只在设置「自动启动」里开启「自动启动后自动重开一次」时才重开。
