@@ -39,6 +39,12 @@ final class MirrorCastController: NSObject {
     /// 视觉，点按由本选择器接管。
     private var pickerView: RPSystemBroadcastPickerView?
 
+    /// 选择器触发时间：只有在我们触发选择器后短时间内 isCaptured 变 true，
+    /// 才算镜像开播。否则就是用户在用手机自带录屏（控制中心录屏也会让
+    /// isCaptured 变 true），不能算镜像——1.0.20 的 bug：录屏时 App 也
+    /// 显示“正在镜像投屏”。
+    private var pickerTriggeredAt: Date?
+
     /// 状态变化回调（主线程）：镜像开/停时刷新首页按钮与状态文字。
     var onStateChanged: ((Bool) -> Void)?
     /// 开播失败回调（主线程）：把原因显示给用户。
@@ -97,16 +103,22 @@ final class MirrorCastController: NSObject {
             name: UIScreen.capturedDidChangeNotification, object: nil)
     }
 
-    /// 屏幕录制状态变了：isCaptured 变 true 即开播成功，变 false 即停播。
+    /// 屏幕录制状态变了：isCaptured 变 true 可能是开播，也可能是手机自带录屏。
+    /// 只有在我们刚触发过选择器（2 分钟内）才算开播成功；否则是手机自带录屏，忽略。
+    /// isCaptured 变 false 即停播。
     @objc private func captureChanged() {
         let captured = UIScreen.main.isCaptured
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if captured, !self.isMirroring {
+                guard let triggeredAt = self.pickerTriggeredAt,
+                      Date().timeIntervalSince(triggeredAt) < 120 else { return }
+                self.pickerTriggeredAt = nil
                 self.setMirroring(true)
                 // 仪表须先进投屏接收态才回 RTCP pong；0x71 打开导航投屏即进入接收态。
                 self.onRequestOpenNavigation?()
             } else if !captured, self.isMirroring {
+                self.pickerTriggeredAt = nil
                 self.setMirroring(false)
             }
         }
@@ -124,6 +136,7 @@ final class MirrorCastController: NSObject {
             return nil
         }
         if let button = findButton(in: picker) {
+            pickerTriggeredAt = Date()
             button.sendActions(for: .touchUpInside)
         } else {
             onError?(CWL("打不开系统录屏选择器，请重试。"))
