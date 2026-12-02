@@ -34,6 +34,13 @@ final class MirrorCastController: NSObject {
     /// 扩展开播/停播的 Darwin 通知名（扩展在 broadcastStarted/broadcastFinished 里发）。
     static let broadcastStartedName: CFString = "com.hanlinzhou.carwithin.broadcast.started" as CFString
     static let broadcastFinishedName: CFString = "com.hanlinzhou.carwithin.broadcast.finished" as CFString
+    /// 扩展开播心跳的 Darwin 通知名（扩展开播后每 2 秒发一次，1.0.29）。
+    static let broadcastHeartbeatName: CFString = "com.hanlinzhou.carwithin.broadcast.heartbeat" as CFString
+    /// 最近一次收到心跳的时间（1.0.29 看门狗用）。
+    private var lastHeartbeatAt: Date?
+    /// 看门狗：每 2 秒查一次，正在镜像但超过 6 秒没心跳，说明扩展已死
+    /// 或停播通知丢了，自己回“准备就绪”，不卡在“正在镜像投屏”。
+    private var heartbeatWatchdog: Timer?
 
     override init() {
         super.init()
@@ -49,10 +56,16 @@ final class MirrorCastController: NSObject {
             // 只把 Sendable 的 Unmanaged 指针带进主线程闭包，里面再还原成 controller：
             // 直接在 @Sendable 闭包里捕获非 Sendable 的 controller，Swift 6 编译不过。
             let unmanaged = Unmanaged<MirrorCastController>.fromOpaque(observer)
+            let isHeartbeat = name.rawValue == MirrorCastController.broadcastHeartbeatName
             let started = name.rawValue == MirrorCastController.broadcastStartedName
             // Darwin 通知回调不在主线程，回主线程改状态。
             DispatchQueue.main.async {
                 let controller = unmanaged.takeUnretainedValue()
+                if isHeartbeat {
+                    // 心跳只续时间：证明扩展还活着、还在播；状态本身由开播/停播通知管。
+                    controller.lastHeartbeatAt = Date()
+                    return
+                }
                 if started { controller.broadcastDidStart() }
                 else { controller.broadcastDidFinish() }
             }
@@ -61,12 +74,23 @@ final class MirrorCastController: NSObject {
                                         Self.broadcastStartedName, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(center, observer, handler,
                                         Self.broadcastFinishedName, nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(center, observer, handler,
+                                        Self.broadcastHeartbeatName, nil, .deliverImmediately)
+        // 看门狗与心跳订阅同起：App 一启动就跑，正在镜像才起作用。
+        heartbeatWatchdog = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard self.isMirroring else { return }
+            if let last = self.lastHeartbeatAt, Date().timeIntervalSince(last) <= 6.0 { return }
+            // 超过 6 秒没心跳：扩展已死或停播通知丢了，状态是 stale 的，自己纠回来。
+            self.setMirroring(false)
+        }
     }
 
     /// 扩展真的开播了（用户在系统确认框点了「开始直播」）：标正在镜像，
     /// 再发 0x71 让仪表进投屏接收态（仪表须先进接收态才回 RTCP pong）。
     private func broadcastDidStart() {
         guard !isMirroring else { return }
+        lastHeartbeatAt = Date()
         setMirroring(true)
         onRequestOpenNavigation?()
     }
@@ -74,6 +98,7 @@ final class MirrorCastController: NSObject {
     /// 扩展停播了：标不在镜像。
     private func broadcastDidFinish() {
         guard isMirroring else { return }
+        lastHeartbeatAt = nil
         setMirroring(false)
     }
 

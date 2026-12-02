@@ -13,6 +13,10 @@ import os.log
 final class SampleHandler: RPBroadcastSampleHandler {
     private let log = Logger(subsystem: "com.hanlinzhou.carwithin", category: "broadcast")
     private let caster = ScreenCaster()
+    /// 开播心跳：每 2 秒发一次 Darwin 通知，主 App 靠它续“正在镜像投屏”；
+    /// 扩展异常退出、心跳断了，主 App 超过 6 秒没收到就自己回“准备就绪”，
+    /// 不再依赖停播通知一定送达（1.0.29）。
+    private var heartbeatTimer: Timer?
 
     override init() {
         super.init()
@@ -34,6 +38,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.started" as CFString), nil, nil, true)
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { _ in
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.heartbeat" as CFString), nil, nil, true)
+        }
         caster.start()
     }
 
@@ -47,6 +57,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastFinished() {
         log.info("mirror broadcast finished")
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.finished" as CFString), nil, nil, true)
