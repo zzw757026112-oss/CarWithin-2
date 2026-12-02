@@ -135,7 +135,7 @@ final class MirrorCastController: NSObject {
 
 extension MirrorCastController: RPBroadcastActivityViewControllerDelegate {
     func broadcastActivityViewController(_ broadcastActivityViewController: RPBroadcastActivityViewController,
-                                         didFinishWithBroadcastController broadcastController: RPBroadcastController?,
+                                         didFinishWith broadcastController: RPBroadcastController?,
                                          error: (any Error)?) {
         broadcastActivityViewController.dismiss(animated: true)
         if let error {
