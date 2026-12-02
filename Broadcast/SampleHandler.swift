@@ -26,6 +26,13 @@ final class SampleHandler: RPBroadcastSampleHandler {
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         // CarWithin 没有授权码，开播就直接推流。
         log.info("mirror broadcast started")
+        // 告诉主 App：我们自己的扩展真的开播了。主 App 靠它判断“正在镜像投屏”，
+        // 不再看 isCaptured——手机自带录屏根本不经过扩展，不会再误显示。
+        // 1.0.21 的 isCaptured + 时间戳做法有洞：选择器弹出后用户取消，
+        // 时间戳还留着，120 秒内一录屏就误判。
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.started"), nil, nil, true)
         caster.start()
     }
 
@@ -39,6 +46,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastFinished() {
         log.info("mirror broadcast finished")
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.finished"), nil, nil, true)
         caster.stop()
     }
 

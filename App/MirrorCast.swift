@@ -9,9 +9,14 @@ import UIKit
 ///
 /// 1.0.17 曾用 RPBroadcastActivityViewController 弹选择器，实测点「开始镜像投屏」
 /// 即卡死（界面灰掉无响应），故 1.0.18 改走 RPSystemBroadcastPickerView。
-/// 开播状态改由 UIScreen.capturedDidChangeNotification 跟踪（isCaptured 变 true
-/// 即开播、变 false 即停播），不再持有 RPBroadcastController，也不再调
-/// startBroadcast/finishBroadcast——启停都由系统选择器接管。
+/// 启停都由系统选择器接管，不再持有 RPBroadcastController，也不再调
+/// startBroadcast/finishBroadcast。
+/// 开播状态由扩展自己报（Darwin 通知，见 broadcastStartedName）：
+/// 扩展的 broadcastStarted/broadcastFinished 里发通知，主 App 订阅后改状态。
+/// 这是唯一来源——只有我们自己的扩展开播才算镜像，手机自带录屏根本不经过
+/// 扩展，所以再也不会误显示。1.0.18–1.0.21 用 isCaptured 跟踪是错的：
+/// 控制中心录屏也会让 isCaptured 变 true；1.0.21 加的时间戳门也有洞，
+/// 选择器弹出后用户一取消，时间戳还留着，120 秒内一录屏就误判。
 ///
 /// iOS 限制（回報过用户）：开播必须用户点一下确认，App 不能零点击编程
 /// 拉起扩展。所以「镜像自动启动」是半自动：车机蓝牙就绪后自动发 0x71
@@ -24,6 +29,49 @@ import UIKit
 final class MirrorCastController: NSObject {
     /// 录屏扩展 bundle id（与 ScreenCast target 的 PRODUCT_BUNDLE_IDENTIFIER 一致）。
     static let extensionBundleID = "com.hanlinzhou.SameDeviceCarPlayPoC.screencast"
+
+    /// 扩展开播/停播的 Darwin 通知名（扩展在 broadcastStarted/broadcastFinished 里发）。
+    static let broadcastStartedName = "com.hanlinzhou.carwithin.broadcast.started"
+    static let broadcastFinishedName = "com.hanlinzhou.carwithin.broadcast.finished"
+
+    override init() {
+        super.init()
+        startObservingBroadcastState()
+    }
+
+    /// 订阅扩展的开播/停播 Darwin 通知（扩展是独立进程，靠 Darwin 通知跨进程报状态）。
+    private func startObservingBroadcastState() {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        let handler: CFNotificationCallback = { _, observer, name, _, _ in
+            guard let observer, let name else { return }
+            let controller = Unmanaged<MirrorCastController>.fromOpaque(observer).takeUnretainedValue()
+            let started = name.rawValue == MirrorCastController.broadcastStartedName
+            // Darwin 通知回调不在主线程，回主线程改状态。
+            DispatchQueue.main.async {
+                if started { controller.broadcastDidStart() }
+                else { controller.broadcastDidFinish() }
+            }
+        }
+        CFNotificationCenterAddObserver(center, observer, handler,
+                                        CFNotificationName(rawValue: Self.broadcastStartedName), nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(center, observer, handler,
+                                        CFNotificationName(rawValue: Self.broadcastFinishedName), nil, .deliverImmediately)
+    }
+
+    /// 扩展真的开播了（用户在系统确认框点了「开始直播」）：标正在镜像，
+    /// 再发 0x71 让仪表进投屏接收态（仪表须先进接收态才回 RTCP pong）。
+    private func broadcastDidStart() {
+        guard !isMirroring else { return }
+        setMirroring(true)
+        onRequestOpenNavigation?()
+    }
+
+    /// 扩展停播了：标不在镜像。
+    private func broadcastDidFinish() {
+        guard isMirroring else { return }
+        setMirroring(false)
+    }
 
     /// 镜像方向 UserDefaults key：0=自动，90/180/270=手动指定。
     static let rotationKey = "carwithin.mirror.rotation"
@@ -38,12 +86,6 @@ final class MirrorCastController: NSObject {
     /// 放在屏幕外（不可见但留在层级里），「开始镜像投屏」按钮本身只负责
     /// 视觉，点按由本选择器接管。
     private var pickerView: RPSystemBroadcastPickerView?
-
-    /// 选择器触发时间：只有在我们触发选择器后短时间内 isCaptured 变 true，
-    /// 才算镜像开播。否则就是用户在用手机自带录屏（控制中心录屏也会让
-    /// isCaptured 变 true），不能算镜像——1.0.20 的 bug：录屏时 App 也
-    /// 显示“正在镜像投屏”。
-    private var pickerTriggeredAt: Date?
 
     /// 状态变化回调（主线程）：镜像开/停时刷新首页按钮与状态文字。
     var onStateChanged: ((Bool) -> Void)?
@@ -98,30 +140,6 @@ final class MirrorCastController: NSObject {
         picker.frame = CGRect(x: -100, y: -100, width: 44, height: 44)
         presenter.view.addSubview(picker)
         pickerView = picker
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(captureChanged),
-            name: UIScreen.capturedDidChangeNotification, object: nil)
-    }
-
-    /// 屏幕录制状态变了：isCaptured 变 true 可能是开播，也可能是手机自带录屏。
-    /// 只有在我们刚触发过选择器（2 分钟内）才算开播成功；否则是手机自带录屏，忽略。
-    /// isCaptured 变 false 即停播。
-    @objc private func captureChanged() {
-        let captured = UIScreen.main.isCaptured
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if captured, !self.isMirroring {
-                guard let triggeredAt = self.pickerTriggeredAt,
-                      Date().timeIntervalSince(triggeredAt) < 120 else { return }
-                self.pickerTriggeredAt = nil
-                self.setMirroring(true)
-                // 仪表须先进投屏接收态才回 RTCP pong；0x71 打开导航投屏即进入接收态。
-                self.onRequestOpenNavigation?()
-            } else if !captured, self.isMirroring {
-                self.pickerTriggeredAt = nil
-                self.setMirroring(false)
-            }
-        }
     }
 
     /// 编程点一下选择器内部的按钮，弹出系统录屏确认框。
@@ -136,7 +154,6 @@ final class MirrorCastController: NSObject {
             return nil
         }
         if let button = findButton(in: picker) {
-            pickerTriggeredAt = Date()
             button.sendActions(for: .touchUpInside)
         } else {
             onError?(CWL("打不开系统录屏选择器，请重试。"))
