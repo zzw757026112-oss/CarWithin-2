@@ -263,6 +263,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStopSwitch = UISwitch()
     private let autoRestartAfterAutoStartSwitch = UISwitch()
     private let ninebotNaviSwitch = UISwitch()
+    /// 提醒开关与限速（1.0.33）：两个开关默认开；限速 35–60 km/h 可调，默认 60。
+    private let phoneLowBatteryAlertSwitch = UISwitch()
+    private let speedingAlertSwitch = UISwitch()
+    private let speedLimitStepper = UIStepper()
+    private let speedLimitValueLabel = UILabel()
+    private lazy var speedLimitControl: UIStackView = {
+        let stack = UIStackView(arrangedSubviews: [speedLimitValueLabel, speedLimitStepper])
+        stack.spacing = 10
+        stack.alignment = .center
+        return stack
+    }()
     private let ninebotNaviStatus = StatusLabel()
     private let ninebotNaviOpener = NinebotNaviOpener()
     private var ninebotNaviPairingSheetShown = false
@@ -3263,6 +3274,19 @@ extension ReceiverViewController {
         autoStopSwitch.isOn = defaults.object(forKey: "autoStopOnDisconnect") as? Bool ?? true
         autoRestartAfterAutoStartSwitch.isOn = defaults.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false
         ninebotNaviSwitch.isOn = defaults.object(forKey: "autoOpenNinebotNavi") as? Bool ?? true
+        // 提醒开关与限速（1.0.33）：默认全开，限速默认 60。
+        phoneLowBatteryAlertSwitch.isOn = AlertSettings.phoneLowBatteryEnabled
+        speedingAlertSwitch.isOn = AlertSettings.speedingEnabled
+        speedLimitStepper.minimumValue = 35
+        speedLimitStepper.maximumValue = 60
+        speedLimitStepper.stepValue = 5
+        speedLimitStepper.value = Double(AlertSettings.speedLimitKph)
+        speedLimitValueLabel.text = "\(AlertSettings.speedLimitKph) km/h"
+        speedLimitValueLabel.textColor = .secondaryLabel
+        [phoneLowBatteryAlertSwitch, speedingAlertSwitch].forEach {
+            $0.addTarget(self, action: #selector(alertSettingsChanged), for: .valueChanged)
+        }
+        speedLimitStepper.addTarget(self, action: #selector(speedLimitStepperChanged), for: .valueChanged)
         autoStartNameField.text = defaults.string(forKey: "autoStartBluetoothName") ?? ""
         ninebotLaunchField.text = defaults.string(forKey: "ninebotLaunchURL") ?? "ninebot://"
         [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch, autoRestartAfterAutoStartSwitch, ninebotNaviSwitch].forEach {
@@ -3286,6 +3310,30 @@ extension ReceiverViewController {
         ninebotNaviOpener.onStaleKeyChanged = { [weak self] in
             self?.reloadVisibleSettings()
         }
+        // 超速提醒（1.0.33）：车速超限时画红弹窗、经 NativeReceiver 叠到视频上并震一下；
+        // 回落/超时后传 nil 隐藏。只在投屏进行中才显示（NativeReceiver 侧用 ninebotCasting 门控）。
+        ninebotNaviOpener.onSpeedingChange = { [weak self] speed in
+            guard let self else { return }
+            let image = speed.map { SpeedingDialog.render(speedKph: $0, limitKph: AlertSettings.speedLimitKph) }
+            self.receiver.setSpeedingOverlay(image)
+        }
+    }
+
+    /// 提醒开关（1.0.33）：两个开关默认开，存在 UserDefaults。关掉后对应功能完全不触发。
+    /// 电量开关变化要告诉镜像扩展（扩展读不到主 App 的 UserDefaults，靠 Darwin 通知接力）。
+    @objc private func alertSettingsChanged() {
+        let defaults = UserDefaults.standard
+        defaults.set(phoneLowBatteryAlertSwitch.isOn, forKey: AlertSettings.phoneLowBatteryEnabledKey)
+        defaults.set(speedingAlertSwitch.isOn, forKey: AlertSettings.speedingEnabledKey)
+        AlertRelay.postBatterySwitch(enabled: phoneLowBatteryAlertSwitch.isOn)
+        reloadVisibleSettings()
+    }
+
+    /// 限速步进器（1.0.33）：35–60 km/h，步长 5。只更新数值与 UserDefaults，不重建页面。
+    @objc private func speedLimitStepperChanged() {
+        let limit = Int(speedLimitStepper.value)
+        UserDefaults.standard.set(limit, forKey: AlertSettings.speedLimitKey)
+        speedLimitValueLabel.text = "\(limit) km/h"
     }
 
     @objc private func autoStartSettingsChanged() {
@@ -3477,7 +3525,13 @@ extension ReceiverViewController {
                 SettingsSection(footer: CWL("自动启动后仪表不显示画面再尝试开启此功能；开启后自动启动 5 秒会自动停一次再开一次。"), [
                     .control(CWL("自动启动后自动重开一次"), icon: ("arrow.clockwise", .systemBlue), autoRestartAfterAutoStartSwitch)
                 ]),
-                ninebotPairingSection()
+                ninebotPairingSection(),
+                // 提醒开关与限速（1.0.33）：弹窗 5 秒自动消失 + 震一下；关掉后对应功能不触发。
+                SettingsSection(footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。"), [
+                    .control(CWL("手机低电量提醒"), icon: ("battery.25", .systemOrange), phoneLowBatteryAlertSwitch),
+                    .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
+                    .control(CWL("超速提醒限速"), icon: ("gauge.with.needle", .systemRed), speedLimitControl)
+                ])
             ]
         }
     }

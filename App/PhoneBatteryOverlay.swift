@@ -44,7 +44,9 @@ final class PhoneBatteryMonitor {
 
     /// Re-evaluate the alert state. Called on battery notifications and when
     /// casting starts (so a phone already below 20% still gets one alert).
+    /// 开关关掉时不触发（1.0.33 补的开关；之前漏了）。
     func refresh() {
+        guard AlertSettings.phoneLowBatteryEnabled else { return }
         guard let percent = currentPercent() else { return }
         if percent < 20 {
             if armed, !showing {
@@ -100,7 +102,10 @@ enum PhoneBatteryDialog {
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             UIColor.black.withAlphaComponent(0.45).setFill()
             UIRectFill(CGRect(origin: .zero, size: size))
-            let card = CGRect(x: (size.width - 560) / 2, y: (size.height - 210) / 2, width: 560, height: 210)
+            // 弹窗中心下移（用户 2026-12-02 发图定）：下半区中间 (424,340)，
+            // 避开右上仪表自带灰色卡片（y<100）。卡片 560x210 不变。
+            let cardCenter = CGPoint(x: 424, y: 340)
+            let card = CGRect(x: cardCenter.x - 280, y: cardCenter.y - 105, width: 560, height: 210)
             UIColor.black.withAlphaComponent(0.92).setFill()
             UIBezierPath(roundedRect: card, cornerRadius: 28).fill()
             UIColor.systemOrange.setStroke()

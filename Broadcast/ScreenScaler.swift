@@ -46,10 +46,14 @@ final class ScreenScaler {
     private var lastRotation: MirrorRotation?
     /// One-shot phone low-battery dialog (same rule as the main app).
     private let phoneBattery = PhoneBatteryWatcher()
+    /// One-shot speeding dialog (1.0.33, same rule as the main app).
+    private let speeding = SpeedingWatcher()
 
     init() {
         // 让 UIDevice.current.orientation 可读：不调用这个，orientation 恒为 unknown。
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        // 订阅提醒类 Darwin 通知（超速触发/清除、电量提醒开关），主 App 发过来。
+        AlertRelay.startObserving()
     }
 
     private func makeDestBuffer() -> CVPixelBuffer? {
@@ -97,7 +101,7 @@ final class ScreenScaler {
                 }
                 log.info("横屏内容在竖帧里，转正方向：\(dirLabel)")
             }
-            return applyPhoneBatteryDialog(to: scaleRotated(src, srcWidth: srcWidth, srcHeight: srcHeight,
+            return applyAlertDialogs(to: scaleRotated(src, srcWidth: srcWidth, srcHeight: srcHeight,
                                 rotation: rotation, dest: dest))
         }
         lastRotation = nil
@@ -108,20 +112,27 @@ final class ScreenScaler {
             if srcWidth > srcHeight {
                 switch DisplayFitRelay.current {
                 case DisplayFitRelay.modeFit:
-                    return applyPhoneBatteryDialog(to: scaleBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
+                    return applyAlertDialogs(to: scaleBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
                 case DisplayFitRelay.modeStretch:
-                    return applyPhoneBatteryDialog(to: scaleStretchBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
+                    return applyAlertDialogs(to: scaleStretchBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
                 default:
-                    return applyPhoneBatteryDialog(to: scaleFillBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
+                    return applyAlertDialogs(to: scaleFillBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
                 }
             }
-            return applyPhoneBatteryDialog(to: scaleBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
+            return applyAlertDialogs(to: scaleBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
         }
         if !loggedFallback {
             loggedFallback = true
             log.info("源格式不是 BGRA (\(format))，改走 CoreImage 兜底")
         }
-        return applyPhoneBatteryDialog(to: scaleViaCoreImage(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
+        return applyAlertDialogs(to: scaleViaCoreImage(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
+    }
+
+    /// Draws both one-shot alert dialogs over the scaled frame, if showing
+    /// (battery first, speeding on top if both fire at once). One hook here
+    /// covers every scale path (vImage and CoreImage).
+    private func applyAlertDialogs(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
+        applySpeedingDialog(to: applyPhoneBatteryDialog(to: dest))
     }
 
     /// Draws the one-shot low-battery dialog over the scaled frame, if showing.
@@ -130,6 +141,18 @@ final class ScreenScaler {
     /// upright on the BGRA dest buffer regardless of which path produced it.
     private func applyPhoneBatteryDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
         guard let dest, let dialog = phoneBattery.dialogIfNeeded() else { return dest }
+        return drawDialog(dialog, on: dest)
+    }
+
+    /// Draws the one-shot speeding dialog over the scaled frame, if showing
+    /// (1.0.33). Same full-frame 848x480 CGContext draw as the battery dialog.
+    private func applySpeedingDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
+        guard let dest, let dialog = speeding.dialogIfNeeded() else { return dest }
+        return drawDialog(dialog, on: dest)
+    }
+
+    /// Draws a full-frame 848x480 dialog image upright onto the BGRA dest buffer.
+    private func drawDialog(_ dialog: CGImage, on dest: CVPixelBuffer) -> CVPixelBuffer {
         CVPixelBufferLockBaseAddress(dest, [])
         defer { CVPixelBufferUnlockBaseAddress(dest, []) }
         guard let base = CVPixelBufferGetBaseAddress(dest) else { return dest }

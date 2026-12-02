@@ -21,6 +21,7 @@ final class NinebotOutput {
     private var bmsImage: CGImage?
     private var bmsConfiguration = ANTBMSCardConfiguration()
     private var phoneBatteryImage: CGImage?
+    private var speedingImage: CGImage?
 
     func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
         bmsImage = image; bmsConfiguration = configuration
@@ -35,6 +36,13 @@ final class NinebotOutput {
         queue.async { current?.setPhoneBatteryOverlay(image) }
     }
 
+    /// Centered speeding dialog (1.0.33), same passthrough as the battery dialog.
+    func setSpeedingOverlay(_ image: CGImage?) {
+        speedingImage = image
+        let current = session
+        queue.async { current?.setSpeedingOverlay(image) }
+    }
+
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, mode: Mode, onState: @escaping (String) -> Void,
@@ -42,10 +50,11 @@ final class NinebotOutput {
         stop()
         let next = Session(queue: queue, mode: mode, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
-        let overlay = bmsImage, configuration = bmsConfiguration, phoneBattery = phoneBatteryImage
+        let overlay = bmsImage, configuration = bmsConfiguration, phoneBattery = phoneBatteryImage, speeding = speedingImage
         queue.async {
             next.setBMSOverlay(overlay, configuration: configuration)
             next.setPhoneBatteryOverlay(phoneBattery)
+            next.setSpeedingOverlay(speeding)
             next.start(localAddress, targetAddress)
         }
     }
@@ -115,6 +124,11 @@ final class NinebotOutput {
 
         func setPhoneBatteryOverlay(_ image: CGImage?) {
             canvas.setPhoneBatteryOverlay(image)
+            fresh = true
+        }
+
+        func setSpeedingOverlay(_ image: CGImage?) {
+            canvas.setSpeedingOverlay(image)
             fresh = true
         }
 
@@ -415,6 +429,7 @@ final class NinebotOutput {
             latest = nil
             canvas.setBMSOverlay(nil, configuration: ANTBMSCardConfiguration())
             canvas.setPhoneBatteryOverlay(nil)
+            canvas.setSpeedingOverlay(nil)
         }
     }
 }

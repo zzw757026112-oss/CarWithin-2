@@ -69,6 +69,10 @@ final class NativeReceiver {
     private let phoneBattery = PhoneBatteryMonitor()
     private var ninebotCasting = false
     private var phoneDialogShown = false
+    /// Speeding dialog (1.0.33): mirrors the phone-battery wiring. The caller
+    /// (ReceiverViewController, from ninebotNaviOpener.onSpeedingChange) renders
+    /// the dialog image; this side gates it on ninebotCasting and vibrates once.
+    private var speedingDialogShown = false
     var onMotorcycleState: ((String) -> Void)?
     private let motorcycle = MotorcycleOutput(name: "motorcycle")
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
@@ -344,6 +348,25 @@ final class NativeReceiver {
         DispatchQueue.main.async { [weak self] in self?.onFailure?() }
     }
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+
+    /// Speeding dialog overlay (1.0.33). Called by ReceiverViewController from
+    /// ninebotNaviOpener.onSpeedingChange with a rendered dialog image (or nil
+    /// to hide). Gated on ninebotCasting; vibrates once on first show.
+    func setSpeedingOverlay(_ image: CGImage?) {
+        queue.async { [weak self] in
+            guard let self, self.ninebotCasting else { return }
+            if let image {
+                if !self.speedingDialogShown {
+                    self.speedingDialogShown = true
+                    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+                }
+                self.ninebot.setSpeedingOverlay(image)
+            } else {
+                self.speedingDialogShown = false
+                self.ninebot.setSpeedingOverlay(nil)
+            }
+        }
+    }
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint]) {
@@ -434,6 +457,8 @@ final class NativeReceiver {
         ninebotCasting = false
         phoneDialogShown = false
         ninebot.setPhoneBatteryOverlay(nil)
+        speedingDialogShown = false
+        ninebot.setSpeedingOverlay(nil)
         motorcycle.stop()
         motorcyclePXC.stop()
         cfmoto5.stop()

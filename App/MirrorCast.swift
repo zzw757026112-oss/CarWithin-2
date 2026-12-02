@@ -92,6 +92,9 @@ final class MirrorCastController: NSObject {
         guard !isMirroring else { return }
         lastHeartbeatAt = Date()
         setMirroring(true)
+        // 扩展刚启动：把当前电量提醒开关状态补发一次（1.0.33）。
+        // 扩展读不到主 App 的 UserDefaults，靠这个 Darwin 通知接力。
+        AlertRelay.postBatterySwitchCurrent()
         onRequestOpenNavigation?()
     }
 

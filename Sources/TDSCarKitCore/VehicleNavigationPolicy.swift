@@ -16,6 +16,10 @@ enum VehicleNavigationPolicy {
             return authenticated && wantsNavigation && frame.payload == Data([1])
         case (0x23, 0x71, 0xff):
             return authenticated && !wantsNavigation && frame.payload.isEmpty
+        // 读车速 0x26（DashX StockVehicleTelemetry 同款）：认证后的导航会话里，
+        // 每 0.5 秒向仪表板（dst 0x01）发一次读请求，payload [2]。只读，不改车。
+        case (0x01, 0x01, 0x26):
+            return authenticated && wantsNavigation && frame.payload == Data([2])
         default:
             return false
         }

@@ -34,6 +34,9 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     var onPairingDone: ((NinebotVehicle) -> Void)?
     /// 残留密钥出现/消失时通知设置页刷新（显示/隐藏“清除残留密钥”行）。
     var onStaleKeyChanged: (() -> Void)?
+    /// 超速提醒：车速超过限速时报车速（km/h），回落/超时后报 nil 隐藏弹窗。
+    /// 由 ReceiverViewController 接到 NativeReceiver 去画弹窗、震动。
+    var onSpeedingChange: ((Int?) -> Void)?
 
     var pairedVehicleName: String? { garage.selected?.name }
     /// 一键重新配对可用：空闲且已选过一台车（上游 1.0.8 / b15574b5）。
@@ -123,6 +126,14 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private var debugLogs: [String] = []
     /// 1.0.31 开机动画延迟：认证后等 4 秒再发第一条 0x71 的定时任务。
     private var navigationDelayTask: DispatchWorkItem?
+    /// 1.0.33 超速提醒：车速 0x26 轮询任务 + 状态机 + 当前车速。
+    private var speedPollTask: DispatchWorkItem?
+    private var currentSpeedKph: Double?
+    private lazy var speedingMonitor: SpeedingMonitor = {
+        let monitor = SpeedingMonitor()
+        monitor.onChange = { [weak self] speed in self?.onSpeedingChange?(speed) }
+        return monitor
+    }()
     private var disconnecting = false
     private var reconnectAfterDisconnect = false
     private var invalidPacketCount = 0
@@ -477,9 +488,18 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
                     reconnectCount = 0
                     logBLE("仪表已确认导航开启（0x71 ACK）")
                     transition(.active, CWL("仪表已确认导航开启。"))
+                    // 导航已开：重置超速状态机并开始每 0.5 秒读车速（1.0.33）。
+                    speedingMonitor.beginCasting()
+                    scheduleSpeedPoll()
                 }
                 // STOP 与 START 共用空 ACK。迟到的旧 START ACK 不能清掉还在排队的 STOP。
             }
+            return
+        }
+        // 车速回包（1.0.33，DashX StockVehicleTelemetry 同款）：仪表板 src 0x01、
+        // cmd 0x04 回复、idx 0x26。注意它不走 src 0x04 的认证分支，要在这里先接住。
+        if frame.src == 0x01, frame.command == 0x04, frame.index == 0x26 {
+            handleSpeedReply(frame)
             return
         }
         guard frame.src == 0x04 else { return }
@@ -575,6 +595,39 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
             default: break
             }
         } catch { fail(CWL("认证处理失败：{1}", [error.localizedDescription]), retryable: false) }
+    }
+
+    /// 车速回包解析（1.0.33，DashX StockVehicleTelemetry 同款）：
+    /// payload 2 字节小端 UInt16，车速 = word / 10 km/h；word > 3000 视为无效。
+    /// 读不到或无效时不更新车速（不触发、不清除已有状态）。
+    private func handleSpeedReply(_ frame: VehicleBLEFrame) {
+        guard frame.payload.count == 2 else { return }
+        let word = UInt16(frame.payload[0]) | (UInt16(frame.payload[1]) << 8)
+        guard word <= 3000 else { return }
+        let kph = Double(word) / 10
+        currentSpeedKph = kph
+        speedingMonitor.updateSpeed(kph)
+    }
+
+    /// 导航激活后每 0.5 秒向仪表板读一次车速（DashX 同款轮询间隔）。
+    /// 只在导航进行中（.active）跑；断开/失败时经 resetAttempt 取消。
+    /// 读失败不影响导航，只记日志，下次轮询再试。
+    private func scheduleSpeedPoll(after delay: TimeInterval = 0.5) {
+        speedPollTask?.cancel()
+        let captured = epoch
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.epoch == captured else { return }
+            guard self.phase == .active, self.authenticated, self.purpose == .projection,
+                  self.wantsSession, !self.disconnecting else { return }
+            do {
+                try self.send(command: 0x01, destination: 0x01, index: 0x26, payload: Data([2]))
+            } catch {
+                self.logBLE("读车速失败：\(error.localizedDescription)")
+            }
+            self.scheduleSpeedPoll(after: 0.5)
+        }
+        speedPollTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
     }
 
     /// 仪表对 0x71 开导航的确认：空包或 [0]/[1] 都算（实测回包不固定只发空包）。
@@ -749,11 +802,16 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
         writeWatchdog?.cancel()
         disconnectFallbackTask?.cancel()
         navigationDelayTask?.cancel()
+        speedPollTask?.cancel()
         deadlineTask = nil
         retryTask = nil
         writeWatchdog = nil
         disconnectFallbackTask = nil
         navigationDelayTask = nil
+        speedPollTask = nil
+        currentSpeedKph = nil
+        // 会话结束：超速状态机复位（正在显示的弹窗经 onChange(nil) 隐藏）。
+        speedingMonitor.beginCasting()
         outgoing.removeAll()
         queuedBytes = 0
         assembler.reset()
