@@ -136,7 +136,7 @@ final class MirrorCastController: NSObject {
 extension MirrorCastController: RPBroadcastActivityViewControllerDelegate {
     func broadcastActivityViewController(_ broadcastActivityViewController: RPBroadcastActivityViewController,
                                          didFinishWithBroadcastController broadcastController: RPBroadcastController?,
-                                         error: Error?) {
+                                         error: (any Error)?) {
         broadcastActivityViewController.dismiss(animated: true)
         if let error {
             onError?(CWL("打开镜像失败：{1}", [error.localizedDescription]))
@@ -167,7 +167,7 @@ extension MirrorCastController: RPBroadcastActivityViewControllerDelegate {
 
 extension MirrorCastController: RPBroadcastControllerDelegate {
     func broadcastController(_ broadcastController: RPBroadcastController,
-                             didFinishWithError error: Error?) {
+                             didFinishWithError error: (any Error)?) {
         DispatchQueue.main.async { [weak self] in
             self?.setMirroring(false)
             if let error {
