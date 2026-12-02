@@ -217,6 +217,8 @@ final class MirrorCastController: NSObject {
         guard !isMirroring else { return false }
         onRequestOpenNavigation?()
         guard UIApplication.shared.applicationState == .active else { return false }
+        // 防线（1.0.30）：view 还没进 window 时不弹选择器，系统弹框没地方挂会闪退。
+        guard presenter.isViewLoaded, presenter.view.window != nil else { return false }
         startMirror(from: presenter)
         return true
     }

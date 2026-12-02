@@ -274,6 +274,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 手动停止后抑制自动启动，直到触发条件消失。
     private var autoStartSuppressed = false
     private var autoStartInProgress = false
+    /// 界面是否已经出来过（viewDidAppear 跑过）：录屏选择器只能在界面出来后弹，
+    /// 启动中（view 还没进 window）就弹会闪退（1.0.30）。
+    private var hasAppeared = false
+    /// 启动时自动启动想弹镜像选择器但界面还没出来：先只发 0x71，等 viewDidAppear 再弹。
+    private var pendingMirrorAutoStart = false
     /// 自动启动的延迟推流任务：车刚通电时等仪表就绪再启动 CarPlay，取消后不再推流。
     private var autoStartDelayWorkItem: DispatchWorkItem?
     /// 1.0.15：等 0x71 ACK 的轮询定时器（opener 变 active = 仪表确认导航开启）。
@@ -457,6 +462,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hasAppeared = true
+        // 启动时自动启动 deferred 的镜像选择器：界面出来了，现在再弹（1.0.30）。
+        if pendingMirrorAutoStart {
+            pendingMirrorAutoStart = false
+            mirrorCastController.autoStartMirrorIfNeeded(from: self)
+        }
         if !running { modeChanged() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
@@ -3362,7 +3373,14 @@ extension ReceiverViewController {
         // 界面有记忆（castModeKey），下次打开还是上次那个界面，所以不用再拨镜像自动启动开关。
         if isMirrorMode {
             log(CWL("自动启动：{1} 已就绪，开始镜像自动启动", [trigger]))
-            mirrorCastController.autoStartMirrorIfNeeded(from: self)
+            if hasAppeared {
+                mirrorCastController.autoStartMirrorIfNeeded(from: self)
+            } else {
+                // 界面还没出来（启动中）：只发 0x71 让仪表进接收态，不弹选择器，
+                // 等 viewDidAppear 再弹——启动时弹选择器会闪退（1.0.30）。
+                startNinebotNaviIfNeeded()
+                pendingMirrorAutoStart = true
+            }
             autoStartInProgress = false
             return
         }
