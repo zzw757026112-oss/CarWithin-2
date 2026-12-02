@@ -58,9 +58,9 @@ final class MirrorCastController: NSObject {
             }
         }
         CFNotificationCenterAddObserver(center, observer, handler,
-                                        CFNotificationName(rawValue: Self.broadcastStartedName), nil, .deliverImmediately)
+                                        CFNotificationName(rawValue: Self.broadcastStartedName as CFString), nil, .deliverImmediately)
         CFNotificationCenterAddObserver(center, observer, handler,
-                                        CFNotificationName(rawValue: Self.broadcastFinishedName), nil, .deliverImmediately)
+                                        CFNotificationName(rawValue: Self.broadcastFinishedName as CFString), nil, .deliverImmediately)
     }
 
     /// 扩展真的开播了（用户在系统确认框点了「开始直播」）：标正在镜像，

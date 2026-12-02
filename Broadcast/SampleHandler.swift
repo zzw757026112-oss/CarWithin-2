@@ -33,7 +33,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         // 时间戳还留着，120 秒内一录屏就误判。
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.started"), nil, nil, true)
+            CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.started" as CFString), nil, nil, true)
         caster.start()
     }
 
@@ -49,7 +49,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         log.info("mirror broadcast finished")
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.finished"), nil, nil, true)
+            CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.finished" as CFString), nil, nil, true)
         caster.stop()
     }
 
