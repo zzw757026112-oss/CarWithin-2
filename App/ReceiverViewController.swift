@@ -301,7 +301,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let mirrorNaviButton = UIButton(type: .system)
     private let mirrorRotationControl = UISegmentedControl(items: [CWL("自动"), "90°", "180°", "270°"])
     private let mirrorDisplayModeControl = UISegmentedControl(items: [CWL("铺满"), CWL("完整"), CWL("拉伸")])
-    private let mirrorAutoStartSwitch = UISwitch()
+    /// 投屏界面记忆（UserDefaults key）：0=本机 CarPlay，1=镜像投屏。
+    /// 上次关 App 时在哪个界面，下次打开还是那个界面；自动启动也跟着这个界面走。
+    static let castModeKey = "carwithin.castMode"
     /// 当前是否在镜像界面（castModeControl 选了「镜像投屏」）。
     private var isMirrorMode: Bool { castModeControl.selectedSegmentIndex == 1 }
     private let heading = UILabel()
@@ -3355,9 +3357,10 @@ extension ReceiverViewController {
     }
 
     private func beginAutoStart(trigger: String) {
-        // 1.0.17：镜像自动启动开着时，车机蓝牙就绪后走镜像流程（0x71 自动发，
-        // 前台时自动弹出开播选择器），不启动 CarPlay；默认关，走原来的 CarPlay 流程。
-        if mirrorCastController.autoStartEnabled {
+        // 1.0.20：自动启动跟着当前界面走——在镜像界面就走镜像流程（0x71 自动发，
+        // 前台时自动弹出开播选择器），不启动 CarPlay；在 CarPlay 界面走原来的 CarPlay 流程。
+        // 界面有记忆（castModeKey），下次打开还是上次那个界面，所以不用再拨镜像自动启动开关。
+        if isMirrorMode {
             log(CWL("自动启动：{1} 已就绪，开始镜像自动启动", [trigger]))
             mirrorCastController.autoStartMirrorIfNeeded(from: self)
             autoStartInProgress = false
@@ -3545,7 +3548,8 @@ extension ReceiverViewController {
     /// 顶上分段切换条「本机 CarPlay | 镜像投屏」+ 绿色镜像卡片。
     /// 切换条与顶栏固定不动，只有白条在条内滑动；下面的卡片用翻页动画切换。
     private func configureMirrorUI(in stack: UIStackView) {
-        castModeControl.selectedSegmentIndex = 0
+        // 恢复上次的界面（记忆功能）：上次关 App 时在哪个界面，下次打开还是那个界面。
+        castModeControl.selectedSegmentIndex = UserDefaults.standard.integer(forKey: Self.castModeKey)
         castModeControl.addTarget(self, action: #selector(castModeChanged), for: .valueChanged)
         stack.insertArrangedSubview(castModeControl, at: 0)
 
@@ -3629,18 +3633,6 @@ extension ReceiverViewController {
         let fitHint = UILabel()
         fitHint.text = CWL("铺满裁掉两边约 9%，完整留上下黑边，拉伸略压扁。")
         fitHint.font = .preferredFont(forTextStyle: .footnote); fitHint.textColor = .secondaryLabel; fitHint.numberOfLines = 0
-        let autoTitle = UILabel()
-        autoTitle.text = CWL("镜像自动启动")
-        autoTitle.font = .preferredFont(forTextStyle: .headline)
-        let autoHint = UILabel()
-        autoHint.text = CWL("车机蓝牙就绪后自动发 0x71 开导航投屏，并弹出开播选择器（iOS 要求点一下确认才能开播）。")
-        autoHint.font = .preferredFont(forTextStyle: .footnote); autoHint.textColor = .secondaryLabel; autoHint.numberOfLines = 0
-        mirrorAutoStartSwitch.isOn = mirrorCastController.autoStartEnabled
-        mirrorAutoStartSwitch.addTarget(self, action: #selector(mirrorAutoStartChanged), for: .valueChanged)
-        let autoRow = UIStackView(arrangedSubviews: [autoTitle, mirrorAutoStartSwitch])
-        autoRow.axis = .horizontal; autoRow.alignment = .center
-        autoRow.distribution = .equalSpacing
-
         mirrorCard.addArrangedSubview(mirrorTitleStack)
         mirrorCard.addArrangedSubview(mirrorExplanation)
         mirrorCard.addArrangedSubview(mirrorStatusRow)
@@ -3649,8 +3641,6 @@ extension ReceiverViewController {
         mirrorCard.addArrangedSubview(rotationRow)
         mirrorCard.addArrangedSubview(fitRow)
         mirrorCard.addArrangedSubview(fitHint)
-        mirrorCard.addArrangedSubview(autoRow)
-        mirrorCard.addArrangedSubview(autoHint)
         mirrorCard.axis = .vertical; mirrorCard.spacing = 14
         mirrorCard.isLayoutMarginsRelativeArrangement = true
         mirrorCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
@@ -3678,11 +3668,15 @@ extension ReceiverViewController {
             // 只在开了「自动启动后自动打开导航投屏」且当前输出是九号时才发，不弹框。
             self?.startNinebotNaviIfNeeded()
         }
+        // 按记住的界面显示（上次关 App 时在哪个界面，下次打开还是那个界面）。
+        applyCastMode()
     }
 
     /// 切换条点选：翻页动画切卡片（旧卡片横向压扁翻过去，新卡片从中间横向展开），
     /// 顶栏与切换条外框固定不动，只有切换条里的白条在条内滑动。
     @objc private func castModeChanged() {
+        // 记住当前界面：下次打开 App 还是这个界面。
+        UserDefaults.standard.set(castModeControl.selectedSegmentIndex, forKey: Self.castModeKey)
         guard let heroCard = heroCardView else {
             applyCastMode()
             return
@@ -3764,10 +3758,6 @@ extension ReceiverViewController {
 
     @objc private func mirrorDisplayModeChanged() {
         mirrorCastController.displayMode = mirrorDisplayModeControl.selectedSegmentIndex
-    }
-
-    @objc private func mirrorAutoStartChanged() {
-        mirrorCastController.autoStartEnabled = mirrorAutoStartSwitch.isOn
     }
 
     private func pairNinebotVehicle() {

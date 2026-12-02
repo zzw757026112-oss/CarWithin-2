@@ -29,8 +29,6 @@ final class MirrorCastController: NSObject {
     static let rotationKey = "carwithin.mirror.rotation"
     /// 显示模式 UserDefaults key：0 铺满 / 1 完整 / 2 拉伸。
     static let displayModeKey = "carwithin.mirror.displayMode"
-    /// 镜像自动启动开关 UserDefaults key（默认关）。
-    static let autoStartKey = "carwithin.mirror.autoStart"
 
     /// 当前是否在镜像（屏幕正在被录制/广播）。
     private(set) var isMirroring = false
@@ -68,12 +66,6 @@ final class MirrorCastController: NSObject {
             UserDefaults.standard.set(clamped, forKey: Self.displayModeKey)
             DisplayFitRelay.setMode(clamped)
         }
-    }
-
-    /// 镜像自动启动开关（默认关）。
-    var autoStartEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: Self.autoStartKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.autoStartKey) }
     }
 
     /// 主 App 启动时调一次：开始发方向与显示模式（每 2 秒重发，扩展晚启动也能学会）。
@@ -163,7 +155,7 @@ final class MirrorCastController: NSObject {
     /// 返回 true 表示已弹出选择器（等用户点确认）。
     @discardableResult
     func autoStartMirrorIfNeeded(from presenter: UIViewController) -> Bool {
-        guard autoStartEnabled, !isMirroring else { return false }
+        guard !isMirroring else { return false }
         onRequestOpenNavigation?()
         guard UIApplication.shared.applicationState == .active else { return false }
         startMirror(from: presenter)
