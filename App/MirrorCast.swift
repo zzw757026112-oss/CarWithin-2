@@ -1,12 +1,17 @@
 import ReplayKit
 import UIKit
 
-/// 镜像投屏控制器（1.0.17 新增）：主 App 侧管理录屏广播扩展的启动/停止。
+/// 镜像投屏控制器（1.0.17 新增，1.0.18 改用系统选择器视图）：主 App 侧管理录屏广播扩展的启动/停止。
 ///
 /// 机制：iOS 录屏广播扩展（Broadcast/，ScreenCast target）是独立进程，
-/// 由系统录屏框架拉起。主 App 用 RPBroadcastActivityViewController 弹出
-/// 开播选择器，用户选 CarWithin 后拿到 RPBroadcastController，再调
-/// startBroadcast 开始推流；finishBroadcast 停止。
+/// 由系统录屏框架拉起。主 App 用 RPSystemBroadcastPickerView（Pro+ 同款做法，
+/// preferredExtension 预选我们的扩展）弹出开播确认，用户点一下即开播。
+///
+/// 1.0.17 曾用 RPBroadcastActivityViewController 弹选择器，实测点「开始镜像投屏」
+/// 即卡死（界面灰掉无响应），故 1.0.18 改走 RPSystemBroadcastPickerView。
+/// 开播状态改由 UIScreen.capturedDidChangeNotification 跟踪（isCaptured 变 true
+/// 即开播、变 false 即停播），不再持有 RPBroadcastController，也不再调
+/// startBroadcast/finishBroadcast——启停都由系统选择器接管。
 ///
 /// iOS 限制（回報过用户）：开播必须用户点一下确认，App 不能零点击编程
 /// 拉起扩展。所以「镜像自动启动」是半自动：车机蓝牙就绪后自动发 0x71
@@ -27,10 +32,14 @@ final class MirrorCastController: NSObject {
     /// 镜像自动启动开关 UserDefaults key（默认关）。
     static let autoStartKey = "carwithin.mirror.autoStart"
 
-    /// 当前是否在镜像（开播已确认开始）。
+    /// 当前是否在镜像（屏幕正在被录制/广播）。
     private(set) var isMirroring = false
-    /// 开播控制器（有它才能编程停止；用户从控制中心停播时由 delegate 回调清掉）。
-    private var broadcastController: RPBroadcastController?
+
+    /// 系统录屏选择器视图（Pro+ 同款）：preferredExtension 预选我们的扩展，
+    /// 编程触发它内部的按钮即弹出系统开播确认。挂在 presenter 的 view 上，
+    /// 放在屏幕外（不可见但留在层级里），「开始镜像投屏」按钮本身只负责
+    /// 视觉，点按由本选择器接管。
+    private var pickerView: RPSystemBroadcastPickerView?
 
     /// 状态变化回调（主线程）：镜像开/停时刷新首页按钮与状态文字。
     var onStateChanged: ((Bool) -> Void)?
@@ -77,32 +86,72 @@ final class MirrorCastController: NSObject {
         DisplayFitRelay.setMode(displayMode)
     }
 
-    // MARK: - 手动启动 / 停止
+    // MARK: - 系统选择器
 
-    /// 点「开始镜像投屏」：弹出系统开播选择器，用户选 CarWithin 后开始推流。
-    /// 开始前先请对方停 CarPlay（互斥），开始后自动发 0x71 开导航投屏。
-    func startMirror(from presenter: UIViewController) {
-        guard !isMirroring else { return }
-        let activityVC = RPBroadcastActivityViewController()
-        activityVC.delegate = self
-        presenter.present(activityVC, animated: true)
+    /// 把选择器视图挂到 presenter 的 view 上（屏幕外，不可见但留在层级里）。
+    /// 必须带一个非零 frame 创建：零 frame 创建时内部按钮按零尺寸布局，
+    /// 之后再改尺寸也不会重新布局，按钮就一直空白（Pro+ 注释）。
+    private func attachPicker(to presenter: UIViewController) {
+        guard pickerView == nil else { return }
+        let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        picker.preferredExtension = Self.extensionBundleID
+        picker.showsMicrophoneButton = false
+        // 放在屏幕外：不挡住「开始镜像投屏」按钮的视觉，点按由 triggerPicker 编程触发。
+        picker.frame = CGRect(x: -100, y: -100, width: 44, height: 44)
+        presenter.view.addSubview(picker)
+        pickerView = picker
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(captureChanged),
+            name: UIScreen.capturedDidChangeNotification, object: nil)
     }
 
-    /// 点「停止镜像投屏」：经 RPBroadcastController 停止推流。
-    /// 没有 controller（例如用户从控制中心开的播）时什么都不做，
-    /// 用户从控制中心长按屏幕录制停止即可。
-    func stopMirror() {
-        guard let controller = broadcastController else { return }
-        controller.finishBroadcast { [weak self] error in
+    /// 屏幕录制状态变了：isCaptured 变 true 即开播成功，变 false 即停播。
+    @objc private func captureChanged() {
+        let captured = UIScreen.main.isCaptured
+        DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            DispatchQueue.main.async {
-                if let error {
-                    self.onError?(CWL("停止镜像失败：{1}", [error.localizedDescription]))
-                    return
-                }
+            if captured, !self.isMirroring {
+                self.setMirroring(true)
+                // 仪表须先进投屏接收态才回 RTCP pong；0x71 打开导航投屏即进入接收态。
+                self.onRequestOpenNavigation?()
+            } else if !captured, self.isMirroring {
                 self.setMirroring(false)
             }
         }
+    }
+
+    /// 编程点一下选择器内部的按钮，弹出系统录屏确认框。
+    /// 未开播时弹「开始直播」确认，开播中时弹「停止直播」确认，系统自己按状态切换。
+    private func triggerPicker() {
+        guard let picker = pickerView else { return }
+        func findButton(in view: UIView) -> UIButton? {
+            if let button = view as? UIButton { return button }
+            for subview in view.subviews {
+                if let button = findButton(in: subview) { return button }
+            }
+            return nil
+        }
+        if let button = findButton(in: picker) {
+            button.sendActions(for: .touchUpInside)
+        } else {
+            onError?(CWL("打不开系统录屏选择器，请重试。"))
+        }
+    }
+
+    // MARK: - 手动启动 / 停止
+
+    /// 点「开始镜像投屏」：触发系统选择器，弹出开播确认，用户点一下即开播。
+    /// 开始前先请对方停 CarPlay（互斥）由调用方做（mirrorStartTapped 里已停）。
+    func startMirror(from presenter: UIViewController) {
+        guard !isMirroring else { return }
+        attachPicker(to: presenter)
+        triggerPicker()
+    }
+
+    /// 点「停止镜像投屏」：再触发一次选择器，弹出停播确认，用户点一下即停播。
+    func stopMirror() {
+        guard isMirroring else { return }
+        triggerPicker()
     }
 
     // MARK: - 自动启动（半自动）
@@ -126,57 +175,6 @@ final class MirrorCastController: NSObject {
     private func setMirroring(_ mirroring: Bool) {
         guard isMirroring != mirroring else { return }
         isMirroring = mirroring
-        if !mirroring { broadcastController = nil }
         onStateChanged?(mirroring)
-    }
-}
-
-// MARK: - RPBroadcastActivityViewControllerDelegate
-
-extension MirrorCastController: RPBroadcastActivityViewControllerDelegate {
-    func broadcastActivityViewController(_ broadcastActivityViewController: RPBroadcastActivityViewController,
-                                         didFinishWith broadcastController: RPBroadcastController?,
-                                         error: (any Error)?) {
-        broadcastActivityViewController.dismiss(animated: true)
-        if let error {
-            onError?(CWL("打开镜像失败：{1}", [error.localizedDescription]))
-            return
-        }
-        guard let broadcastController else { return }
-        self.broadcastController = broadcastController
-        broadcastController.delegate = self
-        // 互斥：镜像开始前先停 CarPlay。
-        onRequestStopCarPlay?()
-        broadcastController.startBroadcast { [weak self] error in
-            guard let self else { return }
-            DispatchQueue.main.async {
-                if let error {
-                    self.onError?(CWL("开始镜像失败：{1}", [error.localizedDescription]))
-                    self.broadcastController = nil
-                    return
-                }
-                self.setMirroring(true)
-                // 仪表须先进投屏接收态才回 RTCP pong；0x71 打开导航投屏即进入接收态。
-                self.onRequestOpenNavigation?()
-            }
-        }
-    }
-}
-
-// MARK: - RPBroadcastControllerDelegate
-
-extension MirrorCastController: RPBroadcastControllerDelegate {
-    func broadcastController(_ broadcastController: RPBroadcastController,
-                             didFinishWithError error: (any Error)?) {
-        DispatchQueue.main.async { [weak self] in
-            self?.setMirroring(false)
-            if let error {
-                self?.onError?(CWL("镜像已停止：{1}", [error.localizedDescription]))
-            }
-        }
-    }
-
-    func broadcastController(_ broadcastController: RPBroadcastController,
-                             didUpdateServiceInfo serviceInfo: [String: NSCoding & NSObjectProtocol]) {
     }
 }

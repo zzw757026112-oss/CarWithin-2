@@ -1291,23 +1291,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         secureVideoOutputPortField.placeholder = String(defaultSecurePort)
         portStatus.text = browserPortError ?? (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。"))
         let showsLocalOutput = modeControl.selectedSegmentIndex != 2
-        zeehoCard.isHidden = !showsLocalOutput || outputMode.zeehoProfile == nil
+        zeehoCard.isHidden = isMirrorMode || !showsLocalOutput || outputMode.zeehoProfile == nil
         if !running {
             let address = usesAutomaticZeehoAddress ? "自动查找仪表 IP" : "仪表 IP：\(activeZeehoAddressField.text ?? "192.168.0.1")"
             updateZeehoStatus("等待启动 CarPlay · \(address)")
         }
         ninebotCardInstructions?.text = ninebotInstructions
-        ninebotCard.isHidden = !showsLocalOutput || outputMode.ninebotMode == nil
+        ninebotCard.isHidden = isMirrorMode || !showsLocalOutput || outputMode.ninebotMode == nil
         if !running { updateNinebotStatus("等待启动 CarPlay · 仪表 IP：\(activeNinebotAddressField.text ?? "")") }
-        motorcycleCard.isHidden = !showsLocalOutput || outputMode.motorcycleProfile == nil
-        cfmotoCard.isHidden = !showsLocalOutput || !outputMode.cfmoto
+        motorcycleCard.isHidden = isMirrorMode || !showsLocalOutput || outputMode.motorcycleProfile == nil
+        cfmotoCard.isHidden = isMirrorMode || !showsLocalOutput || !outputMode.cfmoto
         if !running {
             updateCfmotoStatus("等待启动 CarPlay · 仪表 IP：\(cfmotoAddressField.text?.isEmpty == false ? cfmotoAddressField.text! : "自动取网关")")
         }
-        tailingCard.isHidden = !showsLocalOutput || outputMode != .tailing
+        tailingCard.isHidden = isMirrorMode || !showsLocalOutput || outputMode != .tailing
         if !running { updateTailingStatus(CWL("等待启动 CarPlay · 仪表 IP：{1}", [String(describing: tailingAddressField.text ?? "192.168.1.1")])) }
-        carLifeCard.isHidden = !showsLocalOutput || outputMode != .carLife
-        airPlayCard.isHidden = !showsLocalOutput || outputMode != .airPlay
+        carLifeCard.isHidden = isMirrorMode || !showsLocalOutput || outputMode != .carLife
+        airPlayCard.isHidden = isMirrorMode || !showsLocalOutput || outputMode != .airPlay
         browserCard.isHidden = outputMode != .browser || !videoOutputSwitch.isOn
         guard outputMode == .browser, videoOutputSwitch.isOn else { return }
         refreshBrowserAddressLabels()
@@ -3685,20 +3685,31 @@ extension ReceiverViewController {
             return
         }
         let toMirror = isMirrorMode
-        let outgoing: UIView = toMirror ? heroCard : mirrorCard
-        let incoming: UIView = toMirror ? mirrorCard : heroCard
+        // CarPlay 界面 = heroCard + 九号仪表连接卡片；镜像界面 = mirrorCard。
+        // 九号仪表连接卡片只在 CarPlay 界面显示，切换时跟着 heroCard 一起翻页。
+        let outgoing: [UIView] = toMirror
+            ? ([heroCard] + (ninebotCard.isHidden ? [] : [ninebotCard]))
+            : [mirrorCard]
         // 齿轮颜色跟着界面走：镜像全绿（含齿轮），CarPlay 全蓝。
         navigationItem.rightBarButtonItem?.tintColor = toMirror
             ? UIColor(red: 52/255, green: 199/255, blue: 89/255, alpha: 1) : nil
         UIView.animate(withDuration: 0.22, animations: {
-            outgoing.transform = CGAffineTransform(scaleX: 0.001, y: 1)
+            outgoing.forEach { $0.transform = CGAffineTransform(scaleX: 0.001, y: 1) }
         }, completion: { _ in
-            outgoing.isHidden = true
-            outgoing.transform = .identity
-            incoming.isHidden = false
-            incoming.transform = CGAffineTransform(scaleX: 0.001, y: 1)
+            outgoing.forEach { $0.isHidden = true; $0.transform = .identity }
+            // 刷新品牌卡片显隐（镜像界面下九号卡片等一律隐藏；切回 CarPlay 时按条件恢复）。
+            self.refreshVideoOutputSummary()
+            // 进来的卡片：切到镜像时是 mirrorCard；切回 CarPlay 时是 heroCard（+ 应显示的九号卡片）。
+            var incoming: [UIView] = toMirror ? [self.mirrorCard] : [heroCard]
+            if !toMirror, !self.ninebotCard.isHidden {
+                incoming.append(self.ninebotCard)
+            }
+            incoming.forEach { view in
+                view.isHidden = false
+                view.transform = CGAffineTransform(scaleX: 0.001, y: 1)
+            }
             UIView.animate(withDuration: 0.25, animations: {
-                incoming.transform = .identity
+                incoming.forEach { $0.transform = .identity }
             })
         })
     }
@@ -3711,6 +3722,8 @@ extension ReceiverViewController {
         mirrorCard.isHidden = !toMirror
         navigationItem.rightBarButtonItem?.tintColor = toMirror
             ? UIColor(red: 52/255, green: 199/255, blue: 89/255, alpha: 1) : nil
+        // 品牌连接卡片（九号仪表连接等）只在 CarPlay 界面显示，镜像界面不显示。
+        refreshVideoOutputSummary()
     }
 
     @objc private func mirrorStartTapped() {
