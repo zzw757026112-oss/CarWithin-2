@@ -1,4 +1,5 @@
 import CoreMedia
+import Foundation
 import ReplayKit
 import os.log
 
