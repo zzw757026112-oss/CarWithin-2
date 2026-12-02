@@ -32,8 +32,8 @@ final class MirrorCastController: NSObject {
     static let extensionBundleID = "com.hanlinzhou.SameDeviceCarPlayPoC.screencast"
 
     /// 扩展开播/停播的 Darwin 通知名（扩展在 broadcastStarted/broadcastFinished 里发）。
-    static let broadcastStartedName: CFString = "com.hanlinzhou.carwithin.broadcast.started"
-    static let broadcastFinishedName: CFString = "com.hanlinzhou.carwithin.broadcast.finished"
+    static let broadcastStartedName: CFString = "com.hanlinzhou.carwithin.broadcast.started" as CFString
+    static let broadcastFinishedName: CFString = "com.hanlinzhou.carwithin.broadcast.finished" as CFString
 
     override init() {
         super.init()
