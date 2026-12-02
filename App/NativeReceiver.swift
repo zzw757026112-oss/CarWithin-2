@@ -1,3 +1,4 @@
+import AudioToolbox
 import Foundation
 import Network
 import CoreGraphics
@@ -61,6 +62,13 @@ final class NativeReceiver {
     var onZeehoState: ((String) -> Void)?
     private let ninebot = NinebotOutput()
     var onNinebotState: ((String) -> Void)?
+    /// Phone low-battery dialog: only while a Ninebot casting session runs.
+    /// The monitor reports level transitions on the main thread; this side
+    /// renders the dialog, vibrates once on first show, and gates everything
+    /// on ninebotCasting so nothing fires when nothing is casting.
+    private let phoneBattery = PhoneBatteryMonitor()
+    private var ninebotCasting = false
+    private var phoneDialogShown = false
     var onMotorcycleState: ((String) -> Void)?
     private let motorcycle = MotorcycleOutput(name: "motorcycle")
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
@@ -185,6 +193,28 @@ final class NativeReceiver {
                     onState: { [weak self] in self?.onNinebotState?($0) },
                     onLog: { [weak self] in self?.log($0) },
                     requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("九号解码恢复")) })
+                self.ninebotCasting = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.phoneBattery.onChange = { [weak self] percent in
+                        guard let self else { return }
+                        let image = percent.map { PhoneBatteryDialog.render(percent: $0) }
+                        self.queue.async { [weak self] in
+                            guard let self, self.ninebotCasting else { return }
+                            if let image {
+                                if !self.phoneDialogShown {
+                                    self.phoneDialogShown = true
+                                    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+                                }
+                                self.ninebot.setPhoneBatteryOverlay(image)
+                            } else {
+                                self.phoneDialogShown = false
+                                self.ninebot.setPhoneBatteryOverlay(nil)
+                            }
+                        }
+                    }
+                    self.phoneBattery.beginCasting()
+                }
             }
             if let target = configuration.tailingAddress {
                 self.tailing.onLog = { [weak self] in self?.log($0) }
@@ -401,6 +431,9 @@ final class NativeReceiver {
         zeeho.stop()
         zeeho62.stop()
         ninebot.stop()
+        ninebotCasting = false
+        phoneDialogShown = false
+        ninebot.setPhoneBatteryOverlay(nil)
         motorcycle.stop()
         motorcyclePXC.stop()
         cfmoto5.stop()

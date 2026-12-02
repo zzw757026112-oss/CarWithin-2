@@ -44,6 +44,8 @@ final class ScreenScaler {
     private lazy var ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var loggedFallback = false
     private var lastRotation: MirrorRotation?
+    /// One-shot phone low-battery dialog (same rule as the main app).
+    private let phoneBattery = PhoneBatteryWatcher()
 
     init() {
         // 让 UIDevice.current.orientation 可读：不调用这个，orientation 恒为 unknown。
@@ -95,8 +97,8 @@ final class ScreenScaler {
                 }
                 log.info("横屏内容在竖帧里，转正方向：\(dirLabel)")
             }
-            return scaleRotated(src, srcWidth: srcWidth, srcHeight: srcHeight,
-                                rotation: rotation, dest: dest)
+            return applyPhoneBatteryDialog(to: scaleRotated(src, srcWidth: srcWidth, srcHeight: srcHeight,
+                                rotation: rotation, dest: dest))
         }
         lastRotation = nil
 
@@ -106,20 +108,42 @@ final class ScreenScaler {
             if srcWidth > srcHeight {
                 switch DisplayFitRelay.current {
                 case DisplayFitRelay.modeFit:
-                    return scaleBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest)
+                    return applyPhoneBatteryDialog(to: scaleBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
                 case DisplayFitRelay.modeStretch:
-                    return scaleStretchBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest)
+                    return applyPhoneBatteryDialog(to: scaleStretchBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
                 default:
-                    return scaleFillBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest)
+                    return applyPhoneBatteryDialog(to: scaleFillBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
                 }
             }
-            return scaleBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest)
+            return applyPhoneBatteryDialog(to: scaleBGRA(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
         }
         if !loggedFallback {
             loggedFallback = true
             log.info("源格式不是 BGRA (\(format))，改走 CoreImage 兜底")
         }
-        return scaleViaCoreImage(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest)
+        return applyPhoneBatteryDialog(to: scaleViaCoreImage(src, srcWidth: srcWidth, srcHeight: srcHeight, dest: dest))
+    }
+
+    /// Draws the one-shot low-battery dialog over the scaled frame, if showing.
+    /// One hook here covers every scale path (vImage and CoreImage). The dialog
+    /// image is full-frame 848x480 and drawn with a CGContext, so it lands
+    /// upright on the BGRA dest buffer regardless of which path produced it.
+    private func applyPhoneBatteryDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
+        guard let dest, let dialog = phoneBattery.dialogIfNeeded() else { return dest }
+        CVPixelBufferLockBaseAddress(dest, [])
+        defer { CVPixelBufferUnlockBaseAddress(dest, []) }
+        guard let base = CVPixelBufferGetBaseAddress(dest) else { return dest }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(dest)
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let ctx = CGContext(data: base, width: outWidth, height: outHeight, bitsPerComponent: 8,
+                                  bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: bitmapInfo.rawValue) else { return dest }
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: CGFloat(outHeight))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(dialog, in: CGRect(x: 0, y: 0, width: outWidth, height: outHeight))
+        ctx.restoreGState()
+        return dest
     }
 
     // MARK: - 转正（横屏内容存在竖帧里）

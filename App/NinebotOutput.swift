@@ -20,11 +20,19 @@ final class NinebotOutput {
 
     private var bmsImage: CGImage?
     private var bmsConfiguration = ANTBMSCardConfiguration()
+    private var phoneBatteryImage: CGImage?
 
     func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
         bmsImage = image; bmsConfiguration = configuration
         let current = session
         queue.async { current?.setBMSOverlay(image, configuration: configuration) }
+    }
+
+    /// Centered phone low-battery dialog, composited over the video while casting.
+    func setPhoneBatteryOverlay(_ image: CGImage?) {
+        phoneBatteryImage = image
+        let current = session
+        queue.async { current?.setPhoneBatteryOverlay(image) }
     }
 
     deinit { stop() }
@@ -34,9 +42,10 @@ final class NinebotOutput {
         stop()
         let next = Session(queue: queue, mode: mode, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
-        let overlay = bmsImage, configuration = bmsConfiguration
+        let overlay = bmsImage, configuration = bmsConfiguration, phoneBattery = phoneBatteryImage
         queue.async {
             next.setBMSOverlay(overlay, configuration: configuration)
+            next.setPhoneBatteryOverlay(phoneBattery)
             next.start(localAddress, targetAddress)
         }
     }
@@ -101,6 +110,11 @@ final class NinebotOutput {
 
         func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
             canvas.setBMSOverlay(image, configuration: configuration)
+            fresh = true
+        }
+
+        func setPhoneBatteryOverlay(_ image: CGImage?) {
+            canvas.setPhoneBatteryOverlay(image)
             fresh = true
         }
 
@@ -400,6 +414,7 @@ final class NinebotOutput {
             encoder = nil
             latest = nil
             canvas.setBMSOverlay(nil, configuration: ANTBMSCardConfiguration())
+            canvas.setPhoneBatteryOverlay(nil)
         }
     }
 }

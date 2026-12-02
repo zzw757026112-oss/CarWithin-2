@@ -7,6 +7,9 @@ import ImageIO
 final class InstrumentVideoCanvas {
     private var bmsOverlay: CIImage?
     private var bmsConfiguration = ANTBMSCardConfiguration()
+    /// Full-frame (848x480) centered dialog, e.g. the phone low-battery alert.
+    /// Rendered at dialog size and scaled to the output bounds on composite.
+    private var phoneBatteryOverlay: CIImage?
     private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     private var cachedJPEG: Data?
     private var cachedBounds: CGRect?
@@ -14,6 +17,11 @@ final class InstrumentVideoCanvas {
     func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
         bmsOverlay = image.map { CIImage(cgImage: $0) }
         bmsConfiguration = configuration
+        cachedJPEG = nil
+    }
+
+    func setPhoneBatteryOverlay(_ image: CGImage?) {
+        phoneBatteryOverlay = image.map { CIImage(cgImage: $0) }
         cachedJPEG = nil
     }
 
@@ -35,7 +43,7 @@ final class InstrumentVideoCanvas {
     }
 
     func fittedImage(_ image: CVPixelBuffer, width: Int, height: Int) throws -> CVPixelBuffer {
-        if bmsOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
+        if bmsOverlay == nil, phoneBatteryOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                          [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
@@ -53,7 +61,7 @@ final class InstrumentVideoCanvas {
             translationX: (bounds.width - scaled.extent.width) / 2,
             y: (bounds.height - scaled.extent.height) / 2))
         let canvas = positioned.composited(over: CIImage(color: .black)).cropped(to: bounds)
-        guard let bmsOverlay else { return canvas }
+        guard let bmsOverlay else { return compositedPhoneDialog(over: canvas, in: bounds) }
         let overlayWidth = bounds.width * CGFloat(bmsConfiguration.size.widthFraction)
         let factor = overlayWidth / bmsOverlay.extent.width
         let scaledOverlay = bmsOverlay.transformed(by: CGAffineTransform(scaleX: factor, y: factor))
@@ -61,6 +69,19 @@ final class InstrumentVideoCanvas {
         let overlay = scaledOverlay.transformed(by: CGAffineTransform(
             translationX: bmsConfiguration.position.isAtRight ? bounds.maxX - margin - scaledOverlay.extent.width : margin,
             y: bmsConfiguration.position.isAtTop ? bounds.maxY - margin - scaledOverlay.extent.height : margin))
-        return overlay.composited(over: canvas).cropped(to: bounds)
+        return compositedPhoneDialog(over: overlay.composited(over: canvas).cropped(to: bounds), in: bounds)
+    }
+
+    /// Centers the full-frame phone-battery dialog over the picture. The dialog
+    /// is rendered at 848x480 and scaled to the output bounds; it sits above
+    /// the BMS card because it is a modal alert, not a status chip.
+    private func compositedPhoneDialog(over canvas: CIImage, in bounds: CGRect) -> CIImage {
+        guard let phoneBatteryOverlay else { return canvas }
+        let factor = bounds.width / PhoneBatteryDialog.frameSize.width
+        let scaled = phoneBatteryOverlay.transformed(by: CGAffineTransform(scaleX: factor, y: factor))
+        let positioned = scaled.transformed(by: CGAffineTransform(
+            translationX: (bounds.width - scaled.extent.width) / 2 - scaled.extent.minX,
+            y: (bounds.height - scaled.extent.height) / 2 - scaled.extent.minY))
+        return positioned.composited(over: canvas).cropped(to: bounds)
     }
 }
