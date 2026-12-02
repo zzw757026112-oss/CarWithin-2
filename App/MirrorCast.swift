@@ -46,10 +46,13 @@ final class MirrorCastController: NSObject {
         let observer = Unmanaged.passUnretained(self).toOpaque()
         let handler: CFNotificationCallback = { _, observer, name, _, _ in
             guard let observer, let name else { return }
-            let controller = Unmanaged<MirrorCastController>.fromOpaque(observer).takeUnretainedValue()
+            // 只把 Sendable 的 Unmanaged 指针带进主线程闭包，里面再还原成 controller：
+            // 直接在 @Sendable 闭包里捕获非 Sendable 的 controller，Swift 6 编译不过。
+            let unmanaged = Unmanaged<MirrorCastController>.fromOpaque(observer)
             let started = name.rawValue == MirrorCastController.broadcastStartedName
             // Darwin 通知回调不在主线程，回主线程改状态。
             DispatchQueue.main.async {
+                let controller = unmanaged.takeUnretainedValue()
                 if started { controller.broadcastDidStart() }
                 else { controller.broadcastDidFinish() }
             }
