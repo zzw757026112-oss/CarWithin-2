@@ -3283,6 +3283,9 @@ extension ReceiverViewController {
             self?.updateNinebotNaviStatus(CWL("配对完成：{1}。自动启动时将直接打开导航投屏。", [vehicle.name]))
             self?.reloadVisibleSettings()
         }
+        ninebotNaviOpener.onStaleKeyChanged = { [weak self] in
+            self?.reloadVisibleSettings()
+        }
     }
 
     @objc private func autoStartSettingsChanged() {
@@ -3474,15 +3477,29 @@ extension ReceiverViewController {
                 SettingsSection(footer: CWL("自动启动后仪表不显示画面再尝试开启此功能；开启后自动启动 5 秒会自动停一次再开一次。"), [
                     .control(CWL("自动启动后自动重开一次"), icon: ("arrow.clockwise", .systemBlue), autoRestartAfterAutoStartSwitch)
                 ]),
-                SettingsSection(footer: CWL("需先配对一次：点「配对九号车辆」，扫描到车后点它，再按一下车上的 P 键。配对时选序列号名的车辆蓝牙（如 23DAB…），不要选带 🛵 的音频蓝牙。配对好后自动启动时 CarWithin 会直接让仪表打开导航投屏，不用再手动进九号 App。"), [
-                    .control(CWL("自动启动后自动打开导航投屏"), icon: ("map.fill", .systemBlue), ninebotNaviSwitch),
-                    .action(CWL("配对九号车辆"), icon: ("key", .systemBlue), detail: { [weak self] in self?.ninebotNaviOpener.pairedVehicleName }) { [unowned self] in self.pairNinebotVehicle() },
-                    .action(CWL("手动打开导航投屏"), icon: ("play.circle", .systemBlue)) { [unowned self] in self.openNinebotNaviManually() },
-                    .action(CWL("清除九号配对"), icon: ("trash", .systemRed), destructive: true) { [unowned self] in self.forgetNinebotVehicle() },
-                    .note(ninebotNaviStatus)
-                ])
+                ninebotPairingSection()
             ]
         }
+    }
+
+    /// 自动启动页的九号配对区：已配对过的车显示“一键重新配对”，检测到残留密钥时
+    /// 显示“清除残留密钥”。行按当前状态动态拼，设置页每次出现都会重建（1.0.31）。
+    private func ninebotPairingSection() -> SettingsSection {
+        var rows: [SettingsRow] = [
+            .control(CWL("自动启动后自动打开导航投屏"), icon: ("map.fill", .systemBlue), ninebotNaviSwitch),
+            .action(CWL("配对九号车辆"), icon: ("key", .systemBlue), detail: { [weak self] in self?.ninebotNaviOpener.pairedVehicleName }) { [unowned self] in self.pairNinebotVehicle() },
+        ]
+        if ninebotNaviOpener.pairedVehicleName != nil {
+            rows.append(.action(CWL("一键重新配对（按 P 键）"), icon: ("arrow.triangle.2.circlepath", .systemBlue), detail: { [weak self] in self?.ninebotNaviOpener.pairedVehicleName }) { [unowned self] in self.rePairNinebotVehicle() })
+        }
+        rows.append(.action(CWL("手动打开导航投屏"), icon: ("play.circle", .systemBlue)) { [unowned self] in self.openNinebotNaviManually() })
+        rows.append(.action(CWL("清除九号配对"), icon: ("trash", .systemRed), destructive: true) { [unowned self] in self.forgetNinebotVehicle() })
+        if ninebotNaviOpener.staleKeyVehicleName != nil {
+            rows.append(.action(CWL("清除残留密钥"), icon: ("exclamationmark.triangle", .systemOrange), destructive: true, detail: { [weak self] in self?.ninebotNaviOpener.staleKeyVehicleName }) { [unowned self] in self.clearNinebotStaleKey() })
+        }
+        rows.append(.note(ninebotNaviStatus))
+        let footer = CWL("需先配对一次：点「配对九号车辆」，扫描到车后点它，再按一下车上的 P 键。配对时选序列号名的车辆蓝牙（如 23DAB…），不要选带 🛵 的音频蓝牙。配对好后自动启动时 CarWithin 会直接让仪表打开导航投屏，不用再手动进九号 App。切回九号出行连过蓝牙导致认证失败时，直接点「一键重新配对（按 P 键）」即可，无需删除重扫。")
+        return SettingsSection(footer: footer, rows)
     }
 
     // MARK: 九号 App 入口
@@ -3812,6 +3829,22 @@ extension ReceiverViewController {
         ninebotNaviOpener.forgetVehicle()
         updateNinebotNaviStatus(CWL("已清除九号配对。"))
         reloadVisibleSettings()
+    }
+
+    /// 一键重新配对：已配对过的车直接重配，不用重新扫描（1.0.31）。
+    private func rePairNinebotVehicle() {
+        guard ninebotNaviOpener.canQuickRePair else {
+            updateNinebotNaviStatus(CWL("当前正在连接或投屏中，请先停止后再重新配对。"))
+            return
+        }
+        updateNinebotNaviStatus(CWL("正在重新配对已保存车辆…"))
+        ninebotNaviOpener.rePairSelectedVehicle()
+    }
+
+    /// 清除未完成配对留下的残留密钥（1.0.31）。成功后 opener 会经
+    /// onStaleKeyChanged 通知本页刷新，失败时该行保留可重试。
+    private func clearNinebotStaleKey() {
+        ninebotNaviOpener.clearStaleKey()
     }
 
     fileprivate func ninebotAppPage() -> SettingsPageController {

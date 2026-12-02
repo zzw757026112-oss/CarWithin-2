@@ -32,8 +32,18 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     var onPairingVehicles: (([NinebotVehicle]) -> Void)?
     var onPairingReady: (() -> Void)?
     var onPairingDone: ((NinebotVehicle) -> Void)?
+    /// 残留密钥出现/消失时通知设置页刷新（显示/隐藏“清除残留密钥”行）。
+    var onStaleKeyChanged: (() -> Void)?
 
     var pairedVehicleName: String? { garage.selected?.name }
+    /// 一键重新配对可用：空闲且已选过一台车（上游 1.0.8 / b15574b5）。
+    var canQuickRePair: Bool {
+        purpose == nil && pendingRePair == nil && peripheral == nil && garage.selected != nil
+    }
+    /// 有残留密钥可清：空闲且检测到未完成配对的残留密钥（上游 1.0.8 / 3f96e0cf）。
+    var canClearStaleKey: Bool {
+        purpose == nil && pendingRePair == nil && peripheral == nil && staleKeyVehicleID != nil
+    }
     var isActive: Bool { phase == .active }
     var isBusy: Bool {
         switch phase {
@@ -104,6 +114,15 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private var pairingAckWaitRetries = 0
     private var reconnectCount = 0
     private var pairingDeadline: UInt64 = 0
+    // 1.0.31 一键重配 + 过期密钥重置（上游 1.0.8 / b15574b5、3f96e0cf）。
+    private var pendingRePair: NinebotVehicle?
+    private var rePairScanTargetID: UUID?
+    private var staleKeyVehicleID: UUID?
+    private(set) var staleKeyVehicleName: String?
+    /// 配对诊断日志留底（最多 80 条），与 onLog 透传的日志同一份内容。
+    private var debugLogs: [String] = []
+    /// 1.0.31 开机动画延迟：认证后等 4 秒再发第一条 0x71 的定时任务。
+    private var navigationDelayTask: DispatchWorkItem?
     private var disconnecting = false
     private var reconnectAfterDisconnect = false
     private var invalidPacketCount = 0
@@ -210,6 +229,67 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
         connectToVehicle(vehicle)
     }
 
+    /// 一键重新配对（上游 1.0.8 / b15574b5）：已配对过的车不用重新扫描，
+    /// 直接连上就下发新密钥，等车机就绪后按 P 键确认。切回九号出行连过蓝牙
+    /// 导致认证失败时，用这个即可，不用删除重扫。
+    func rePairSelectedVehicle() {
+        guard purpose == nil, pendingRePair == nil, peripheral == nil,
+              let vehicle = garage.selected else { return }
+        logBLE("发起一键重新配对：\(vehicle.name)")
+        pendingRePair = vehicle
+        prepareCentral()
+        if central?.state == .poweredOn { startPendingRePair() }
+        else { reportBluetoothState() }
+    }
+
+    private func startPendingRePair() {
+        guard peripheral == nil, let vehicle = pendingRePair else { return }
+        pendingRePair = nil
+        autoPairOnPrecomm = true
+        begin(.pairing, vehicle: vehicle)
+        if let item = peripherals[vehicle.id] ?? central?.retrievePeripherals(withIdentifiers: [vehicle.id]).first {
+            connectPeripheral(item)
+        } else {
+            rePairScanTargetID = vehicle.id
+            logBLE("系统缓存中无已保存外设，启动定向扫描：\(vehicle.name)")
+            central?.stopScan()
+            central?.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+            transition(.scanning, CWL("正在查找已保存车辆 {1}…", [vehicle.name]))
+            armDeadline(seconds: 15) { opener in
+                opener.rePairScanTargetID = nil
+                if opener.central?.isScanning == true { opener.central?.stopScan() }
+                opener.fail(CWL("未扫描到已保存车辆，请确认车辆已通电且未被其他 App 占用蓝牙。"), retryable: false)
+            }
+        }
+    }
+
+    /// 清除残留密钥（上游 1.0.8 / 3f96e0cf）：上次配对没走完、车又不在已配对
+    /// 列表里时，钥匙串里会剩一个没确认的候选密钥。清掉它才能重新扫描配对。
+    func clearStaleKey() {
+        guard purpose == nil, pendingRePair == nil, peripheral == nil,
+              let id = staleKeyVehicleID else { return }
+        let name = staleKeyVehicleName ?? id.uuidString
+        do {
+            try keyStore.remove(for: id)
+            staleKeyVehicleID = nil
+            staleKeyVehicleName = nil
+            onStaleKeyChanged?()
+            logBLE("已清除未完成配对的残留密钥：\(name)")
+            transition(.idle, CWL("已清除本机残留密钥，请重新扫描并点选车辆以按 P 键配对。"))
+        } catch {
+            logBLE("清除残留密钥失败：\(error.localizedDescription)")
+            transition(.failed, CWL("删除配对记录失败（{1}）。", [error.localizedDescription]))
+        }
+    }
+
+    /// 清空配对诊断日志留底。
+    func clearDebugLogs() {
+        debugLogs.removeAll()
+    }
+
+    /// 配对诊断日志留底（最多 80 条），与 onLog 透传的日志同一份内容。
+    var pairingDebugLogs: [String] { debugLogs }
+
     func forgetVehicle() {
         guard let vehicle = garage.selected else { return }
         try? keyStore.remove(for: vehicle.id)
@@ -222,6 +302,8 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     func cancelPairing() {
         pairingScan = false
         scanTimeoutTask?.cancel()
+        pendingRePair = nil
+        rePairScanTargetID = nil
         autoPairOnPrecomm = false
         central?.stopScan()
         guard purpose == .pairing else { return }
@@ -254,7 +336,7 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
         central?.stopScan()
         central?.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         transition(.scanning, CWL("正在查找已保存车辆 {1}…", [vehicle.name]))
-        armDeadline(seconds: 10) { opener in
+        armDeadline(seconds: 15) { opener in
             opener.directedScan = false
             if opener.central?.isScanning == true { opener.central?.stopScan() }
             opener.fail(CWL("未扫描到已保存车辆，请确认车辆已通电且未被其他 App 占用蓝牙。"), retryable: false)
@@ -302,6 +384,14 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
             crypto.resetSerial()
             try crypto.setKey(nameBytes, nil)
             let record = try keyStore.load(for: selection.id)
+            // 上游 1.0.8 / 3f96e0cf：有没确认的候选密钥、又没有已确认密钥、
+            // 车还不在已配对列表里，说明上次配对没走完，记为残留密钥待清除。
+            if record.confirmedKey == nil, record.pendingKey != nil,
+               !garage.vehicles.contains(where: { $0.id == selection.id }) {
+                staleKeyVehicleID = selection.id
+                staleKeyVehicleName = selection.name
+                onStaleKeyChanged?()
+            }
             candidateKeys = autoPairOnPrecomm ? [] : authenticationAttempts.remaining(from: record.authenticationCandidates)
             logBLE("开始 0x5B PRE_COMM：nameLen=\(nameBytes.count) · confirmed=\(record.confirmedKey?.count ?? 0)B · pending=\(record.pendingKey?.count ?? 0)B · candidates=\(candidateKeys.count) · autoPair=\(autoPairOnPrecomm)")
             retries = 0
@@ -346,13 +436,25 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
         }
     }
 
+    /// 1.0.31 开机动画延迟：认证通过后先等 4 秒再发第一条 0x71，让仪表放完
+    /// 开机动画再开导航。App 先开、车后开时，立刻发 0x71 会撞上仪表开机动画
+    /// 导致动画重播一次。只延迟第一条 0x71，之后的重试（每 1 秒，最多 4 次）
+    /// 与自动启动的重试逻辑都不动。
     private func requestNavigation() {
-        do {
-            retries = 0
-            transition(.starting, CWL("认证成功，正在等待仪表确认开启导航…"))
-            try send(command: 0x71, destination: 0x23, payload: Data([1]))
-            scheduleHandshakeRetry(for: .starting)
-        } catch { fail(CWL("开启导航失败：{1}", [error.localizedDescription]), retryable: true) }
+        retries = 0
+        transition(.starting, CWL("认证成功，等待仪表启动完成（4 秒）后再开启导航…"))
+        navigationDelayTask?.cancel()
+        let captured = epoch
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.epoch == captured, self.phase == .starting,
+                  self.wantsSession, !self.disconnecting else { return }
+            do {
+                try self.send(command: 0x71, destination: 0x23, payload: Data([1]))
+                self.scheduleHandshakeRetry(for: .starting)
+            } catch { self.fail(CWL("开启导航失败：{1}", [error.localizedDescription]), retryable: true) }
+        }
+        navigationDelayTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
     }
 
     private func handle(_ frame: VehicleBLEFrame) {
@@ -443,17 +545,26 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
                 retryTask?.cancel()
                 if frame.index == 1, let key = currentKey, let selection = attemptVehicle {
                     try keyStore.confirmAuthentication(key, for: selection.id)
+                    // 认证成功说明密钥有效，之前记的残留密钥不再是残留（上游 3f96e0cf）。
+                    if staleKeyVehicleID != nil {
+                        staleKeyVehicleID = nil
+                        staleKeyVehicleName = nil
+                        onStaleKeyChanged?()
+                    }
                     authenticated = true
                     authenticationAttempts = VehicleAuthenticationAttempts()
                     candidateKeys.removeAll()
                     logBLE("0x5D 认证成功！purpose=\(purpose == .pairing ? "pairing" : "projection")")
                     if purpose == .pairing {
+                        let alreadySelected = garage.selected?.id == selection.id
                         var changed = garage
                         changed.save(selection)
                         changed.select(selection.id)
                         garage = changed
                         onPairingDone?(selection)
-                        finishDisconnect(message: CWL("配对完成：{1}。自动启动时将直接打开导航投屏。", [selection.name]))
+                        finishDisconnect(message: alreadySelected
+                            ? CWL("配对完成。现在可以直接启动投屏。")
+                            : CWL("配对完成：{1}。自动启动时将直接打开导航投屏。", [selection.name]))
                     } else if purpose == .projection && wantsSession {
                         requestNavigation()
                     }
@@ -637,10 +748,12 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
         retryTask?.cancel()
         writeWatchdog?.cancel()
         disconnectFallbackTask?.cancel()
+        navigationDelayTask?.cancel()
         deadlineTask = nil
         retryTask = nil
         writeWatchdog = nil
         disconnectFallbackTask = nil
+        navigationDelayTask = nil
         outgoing.removeAll()
         queuedBytes = 0
         assembler.reset()
@@ -728,6 +841,7 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
         purpose = nil
         attemptVehicle = nil
         autoPairOnPrecomm = false
+        rePairScanTargetID = nil
         directedScan = false
         pairingScan = false
     }
@@ -780,7 +894,10 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private func logBLE(_ message: String) {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        onLog?("九号 BLE：\(formatter.string(from: Date())) \(message)")
+        let line = "\(formatter.string(from: Date())) \(message)"
+        debugLogs.append(line)
+        if debugLogs.count > 80 { debugLogs.removeFirst(debugLogs.count - 80) }
+        onLog?("九号 BLE：\(line)")
     }
 
     private func reportBluetoothState() {
@@ -807,6 +924,8 @@ extension NinebotNaviOpener {
         guard central.state == .poweredOn else {
             pairingScan = false
             directedScan = false
+            pendingRePair = nil
+            rePairScanTargetID = nil
             reconnectTask?.cancel()
             resetAttempt()
             peripheral = nil
@@ -815,6 +934,7 @@ extension NinebotNaviOpener {
             return
         }
         if pairingScan { startPairingScan() }
+        else if pendingRePair != nil { startPendingRePair() }
         else if wantsSession, peripheral == nil { reconnectVehicle() }
         else if phase == .failed { transition(.idle, CWL("蓝牙已就绪。")) }
     }
@@ -823,6 +943,16 @@ extension NinebotNaviOpener {
                         advertisementData: [String: Any], rssi _: NSNumber) {
         if directedScan, let selection = attemptVehicle, item.identifier == selection.id {
             directedScan = false
+            deadlineTask?.cancel()
+            central.stopScan()
+            peripherals[item.identifier] = item
+            logBLE("定向扫描已找到车辆，立即连接")
+            connectPeripheral(item)
+            return
+        }
+        // 一键重配的定向扫描：找到已保存车辆就立即连接（上游 b15574b5）。
+        if let targetID = rePairScanTargetID, item.identifier == targetID {
+            rePairScanTargetID = nil
             deadlineTask?.cancel()
             central.stopScan()
             peripherals[item.identifier] = item
