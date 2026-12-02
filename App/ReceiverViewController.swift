@@ -3603,6 +3603,8 @@ extension ReceiverViewController {
         mirrorNaviButton.configuration = .filled()
         mirrorNaviButton.setTitle(CWL("打开导航投屏"), for: .normal)
         mirrorNaviButton.addTarget(self, action: #selector(mirrorNaviTapped), for: .touchUpInside)
+        mirrorNaviButton.addTarget(self, action: #selector(mirrorNaviTouchDown), for: .touchDown)
+        mirrorNaviButton.addTarget(self, action: #selector(mirrorNaviTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         mirrorNaviButton.configuration?.cornerStyle = .large
         mirrorNaviButton.configuration?.baseBackgroundColor = mirrorGreen
         mirrorNaviButton.configuration?.image = UIImage(systemName: "play.circle.fill")
@@ -3739,6 +3741,20 @@ extension ReceiverViewController {
 
     @objc private func mirrorNaviTapped() {
         openNinebotNaviManually()
+    }
+
+    /// 按下效果（与 CarPlay 界面手动打开导航投屏按钮同款）：按下去按钮缩小一圈 + 轻震，松开弹回。
+    @objc private func mirrorNaviTouchDown() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIView.animate(withDuration: 0.08) {
+            self.mirrorNaviButton.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        }
+    }
+
+    @objc private func mirrorNaviTouchUp() {
+        UIView.animate(withDuration: 0.15, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.5) {
+            self.mirrorNaviButton.transform = .identity
+        }
     }
 
     @objc private func mirrorRotationChanged() {
