@@ -2823,6 +2823,13 @@ extension ReceiverViewController {
                     .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl),
                     .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() }
                 ]),
+                // 提醒功能（1.0.36）：从自动启动页移出，单独成卡，放在 CARPLAY 卡片底下。
+                // 限速图标：之前用的符号名不存在、显示为空红框，改成 gauge。
+                SettingsSection(CWL("提醒功能"), footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。"), [
+                    .control(CWL("手机低电量提醒"), icon: ("battery.25", .systemOrange), phoneLowBatteryAlertSwitch),
+                    .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
+                    .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl)
+                ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                 ]),
@@ -3545,13 +3552,7 @@ extension ReceiverViewController {
                 SettingsSection(footer: CWL("自动启动后仪表不显示画面再尝试开启此功能；开启后自动启动 5 秒会自动停一次再开一次。"), [
                     .control(CWL("自动启动后自动重开一次"), icon: ("arrow.clockwise", .systemBlue), autoRestartAfterAutoStartSwitch)
                 ]),
-                ninebotPairingSection(),
-                // 提醒开关与限速（1.0.33）：弹窗 5 秒自动消失 + 震一下；关掉后对应功能不触发。
-                SettingsSection(footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。"), [
-                    .control(CWL("手机低电量提醒"), icon: ("battery.25", .systemOrange), phoneLowBatteryAlertSwitch),
-                    .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
-                    .control(CWL("超速提醒限速"), icon: ("gauge.with.needle", .systemRed), speedLimitControl)
-                ])
+                ninebotPairingSection()
             ]
         }
     }
