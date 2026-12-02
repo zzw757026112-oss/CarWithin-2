@@ -3661,6 +3661,7 @@ extension ReceiverViewController {
         mirrorCastController.onStateChanged = { [weak self] mirroring in
             guard let self else { return }
             self.mirrorStartButton.setTitle(mirroring ? CWL("停止镜像投屏") : CWL("开始镜像投屏"), for: .normal)
+            self.mirrorStartButton.configuration?.image = UIImage(systemName: mirroring ? "stop.fill" : "play.fill")
             self.mirrorStatusLabel.text = mirroring ? CWL("正在镜像投屏") : CWL("准备就绪")
         }
         mirrorCastController.onError = { [weak self] message in
