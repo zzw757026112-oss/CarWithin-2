@@ -32,8 +32,8 @@ final class MirrorCastController: NSObject {
     static let extensionBundleID = "com.hanlinzhou.SameDeviceCarPlayPoC.screencast"
 
     /// 扩展开播/停播的 Darwin 通知名（扩展在 broadcastStarted/broadcastFinished 里发）。
-    static let broadcastStartedName = "com.hanlinzhou.carwithin.broadcast.started"
-    static let broadcastFinishedName = "com.hanlinzhou.carwithin.broadcast.finished"
+    static let broadcastStartedName: CFString = "com.hanlinzhou.carwithin.broadcast.started"
+    static let broadcastFinishedName: CFString = "com.hanlinzhou.carwithin.broadcast.finished"
 
     override init() {
         super.init()
@@ -58,9 +58,9 @@ final class MirrorCastController: NSObject {
             }
         }
         CFNotificationCenterAddObserver(center, observer, handler,
-                                        Self.broadcastStartedName as CFString, nil, .deliverImmediately)
+                                        Self.broadcastStartedName, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(center, observer, handler,
-                                        Self.broadcastFinishedName as CFString, nil, .deliverImmediately)
+                                        Self.broadcastFinishedName, nil, .deliverImmediately)
     }
 
     /// 扩展真的开播了（用户在系统确认框点了「开始直播」）：标正在镜像，
