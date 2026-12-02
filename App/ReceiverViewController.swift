@@ -268,11 +268,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let speedingAlertSwitch = UISwitch()
     private let speedLimitStepper = UIStepper()
     private let speedLimitValueLabel = UILabel()
-    private lazy var speedLimitControl: UIStackView = {
-        let stack = UIStackView(arrangedSubviews: [speedLimitValueLabel, speedLimitStepper])
-        stack.spacing = 10
-        stack.alignment = .center
-        return stack
+    /// 限速步进器容器（1.0.35）：之前用 UIStackView 当表格配件，sizeToFit 算不出尺寸，
+    /// 步进器错位、数值被挤没。改成普通 UIView + 写死 frame；数值恒为 NN km/h，宽度固定。
+    private lazy var speedLimitControl: UIView = {
+        let container = UIView()
+        if speedLimitValueLabel.text == nil {
+            speedLimitValueLabel.text = "\(AlertSettings.speedLimitKph) km/h"
+            speedLimitValueLabel.textColor = .secondaryLabel
+        }
+        speedLimitValueLabel.sizeToFit()
+        speedLimitStepper.sizeToFit()
+        let labelSize = speedLimitValueLabel.bounds.size
+        let stepperSize = speedLimitStepper.bounds.size
+        let spacing: CGFloat = 10
+        let width = labelSize.width + spacing + stepperSize.width
+        let height = max(labelSize.height, stepperSize.height)
+        container.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        speedLimitValueLabel.frame = CGRect(
+            x: 0, y: (height - labelSize.height) / 2,
+            width: labelSize.width, height: labelSize.height)
+        speedLimitStepper.frame = CGRect(
+            x: labelSize.width + spacing, y: (height - stepperSize.height) / 2,
+            width: stepperSize.width, height: stepperSize.height)
+        container.addSubview(speedLimitValueLabel)
+        container.addSubview(speedLimitStepper)
+        return container
     }()
     private let ninebotNaviStatus = StatusLabel()
     private let ninebotNaviOpener = NinebotNaviOpener()
