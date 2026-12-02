@@ -3314,7 +3314,7 @@ extension ReceiverViewController {
         // 回落/超时后传 nil 隐藏。只在投屏进行中才显示（NativeReceiver 侧用 ninebotCasting 门控）。
         ninebotNaviOpener.onSpeedingChange = { [weak self] speed in
             guard let self else { return }
-            let image = speed.map { SpeedingDialog.render(speedKph: $0, limitKph: AlertSettings.speedLimitKph) }
+            let image = speed.flatMap { SpeedingDialog.render(speedKph: $0, limitKph: AlertSettings.speedLimitKph) }
             self.receiver.setSpeedingOverlay(image)
         }
     }
