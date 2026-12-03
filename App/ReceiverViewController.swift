@@ -4575,8 +4575,10 @@ final class ThanksViewController: UIViewController {
             (CWL("九号配对：配对后官方九号 App 仍可同时连接，不会互斥"), false),
             (CWL("镜像投屏：整块 iPhone 屏幕投到仪表，任何 App、视频、导航都能显示"), false),
             (CWL("车把按键：滚轮控制 CarPlay，双滚确认/返回，摇一摇切音量"), true),
-            (CWL("超速/低电量提醒：超速和手机低电量时仪表弹窗提醒"), true),
-            (CWL("锁屏重连：锁屏回来自动恢复镜像，不用重新开"), true)
+            (CWL("超速提醒：车速超过限速时仪表弹窗提醒"), true),
+            (CWL("低电量提醒：手机电量低于 20% 时仪表弹窗提醒"), true),
+            (CWL("锁屏重连：锁屏回来自动恢复镜像，不用重新开"), true),
+            (CWL("一键重新配对：配对断开后点一下重配（按 P 键），不用重新扫描"), true)
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()
