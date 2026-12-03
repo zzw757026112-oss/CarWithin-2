@@ -2180,6 +2180,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             scheduleScreenAdaptation()
         }
+        // 1.0.45：锁屏断开镜像后回前台，若在镜像界面，自动弹开播选择器恢复。
+        // 下一轮 runloop 再弹，让解锁后的界面先稳下来。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isMirrorMode else { return }
+            self.mirrorCastController.reconnectAfterLockIfNeeded(from: self)
+        }
     }
     @objc private func pictureInPictureTimingChanged() {
         UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex, forKey: "pictureInPictureTiming")
@@ -3787,6 +3793,13 @@ extension ReceiverViewController {
     @objc private func castModeChanged() {
         // 记住当前界面：下次打开 App 还是这个界面。
         UserDefaults.standard.set(castModeControl.selectedSegmentIndex, forKey: Self.castModeKey)
+        // 1.0.45：锁屏断开后解锁时不在镜像界面，之后切到镜像界面也自动弹选择器恢复。
+        if isMirrorMode {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.mirrorCastController.reconnectAfterLockIfNeeded(from: self)
+            }
+        }
         guard let heroCard = heroCardView else {
             applyCastMode()
             return

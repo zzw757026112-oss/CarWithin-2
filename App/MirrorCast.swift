@@ -52,11 +52,46 @@ final class MirrorCastController: NSObject {
         NotificationCenter.default.addObserver(
             self, selector: #selector(noteForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil)
+        // 1.0.45：锁屏断开重连。锁屏会杀掉录屏广播（iOS 行为），解锁后须重新开播。
+        // 锁的那一刻记下来（App 被挂起前还能收到这个通知），解锁回镜像界面时自动弹选择器。
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(noteDeviceLocked),
+            name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     }
 
     /// 回前台：心跳基线刷成现在，防看门狗拿切后台前的旧时间戳误判扩展已死。
     @objc private func noteForeground() {
         lastHeartbeatAt = Date()
+    }
+
+    /// 锁屏断开后待重连（1.0.45）：锁屏时正在镜像，广播会被 iOS 杀掉，记下来，
+    /// 解锁回镜像界面时自动弹开播选择器。只记一次，重连尝试后清掉。
+    private(set) var needsReconnectAfterLock = false
+
+    /// 设备要锁屏了：若正在镜像，广播马上会被杀，记一笔待重连。
+    /// 锁屏通知在 App 被挂起前送达，所以这里还能跑。
+    @objc private func noteDeviceLocked() {
+        if isMirroring {
+            needsReconnectAfterLock = true
+        }
+    }
+
+    /// 锁屏断开后重连（1.0.45）：解锁回镜像界面时调。自动弹开播选择器，
+    /// 用户点一下「开始直播」即恢复。iOS 限制：开播必须用户点一下确认，
+    /// App 不能零点击编程拉起扩展，所以这里是半自动，不是全自动。
+    /// 返回 true 表示已弹出选择器。
+    @discardableResult
+    func reconnectAfterLockIfNeeded(from presenter: UIViewController) -> Bool {
+        guard needsReconnectAfterLock else { return false }
+        needsReconnectAfterLock = false
+        guard !isMirroring else { return false }
+        guard UIApplication.shared.applicationState == .active else { return false }
+        // 防线（1.0.30 同款）：view 还没进 window 时不弹选择器，系统弹框没地方挂会闪退。
+        guard presenter.isViewLoaded, presenter.view.window != nil else { return false }
+        // 仪表可能已退出接收态，补发 0x71 让它先进接收态（与自动启动同款）。
+        onRequestOpenNavigation?()
+        startMirror(from: presenter)
+        return true
     }
 
     /// 订阅扩展的开播/停播 Darwin 通知（扩展是独立进程，靠 Darwin 通知跨进程报状态）。
