@@ -2180,10 +2180,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             scheduleScreenAdaptation()
         }
-        // 1.0.45：锁屏断开镜像后回前台，若在镜像界面，自动弹开播选择器恢复。
+        // 1.0.45/1.0.47：锁屏断开镜像后回前台，若在镜像界面，自动弹开播选择器恢复。
+        // 1.0.47 先试立即重连（锁屏确认过，约 0 秒弹）；没确认过才走看门狗路（约 3 秒）。
         // 下一轮 runloop 再弹，让解锁后的界面先稳下来。
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isMirrorMode else { return }
+            if self.mirrorCastController.reconnectAfterLockImmediately(from: self) { return }
             self.mirrorCastController.reconnectAfterLockIfNeeded(from: self)
         }
     }
@@ -3771,7 +3773,7 @@ extension ReceiverViewController {
             self.mirrorStartButton.setTitle(mirroring ? CWL("停止镜像投屏") : CWL("开始镜像投屏"), for: .normal)
             self.mirrorStartButton.configuration?.image = UIImage(systemName: mirroring ? "stop.fill" : "play.fill")
             self.mirrorStatusLabel.text = mirroring ? CWL("正在镜像投屏") : CWL("准备就绪")
-            // 1.0.46：锁屏断开后，App 约 6 秒后才知道广播停了（看门狗翻回 false），
+            // 1.0.46：锁屏断开后，App 约 3 秒后才知道广播停了（看门狗翻回 false），
             // 这时才是真正该弹选择器重连的时刻。解锁那一刻 isMirroring 还是旧的 true，
             // 在 becameActive 里试是试不成的。
             if !mirroring, self.isMirrorMode {
@@ -3802,10 +3804,12 @@ extension ReceiverViewController {
     @objc private func castModeChanged() {
         // 记住当前界面：下次打开 App 还是这个界面。
         UserDefaults.standard.set(castModeControl.selectedSegmentIndex, forKey: Self.castModeKey)
-        // 1.0.45：锁屏断开后解锁时不在镜像界面，之后切到镜像界面也自动弹选择器恢复。
+        // 1.0.45/1.0.47：锁屏断开后解锁时不在镜像界面，之后切到镜像界面也自动弹选择器恢复。
+        // 先试立即重连（锁屏确认过），没确认过才走看门狗路。
         if isMirrorMode {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                if self.mirrorCastController.reconnectAfterLockImmediately(from: self) { return }
                 self.mirrorCastController.reconnectAfterLockIfNeeded(from: self)
             }
         }

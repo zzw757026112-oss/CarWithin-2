@@ -45,29 +45,49 @@ final class MirrorCastController: NSObject {
     override init() {
         super.init()
         startObservingBroadcastState()
-        // 1.0.43：回前台时把心跳基线刷成现在。App 在后台被挂起时收不到心跳，
+        // 1.0.43/1.0.47：回前台时把心跳基线刷成“3 秒前”。App 在后台被挂起时收不到心跳，
         // lastHeartbeatAt 停在切后台那一刻；一回前台看门狗立刻看到“超过 6 秒没心跳”
         // 就误判扩展死了，把 isMirroring 打回 false，三角变回 ▶。
-        // 回前台就给扩展 6 秒宽限发下一次心跳；扩展真死了，6 秒后看门狗照样能发现。
+        // 1.0.47 把宽限从 6 秒砍到 3 秒：心跳每 2 秒一次，3 秒够等一轮心跳，
+        // 扩展真死了 3 秒后看门狗就判死，不用等满 6 秒（用户嫌 6 秒太慢）。
         NotificationCenter.default.addObserver(
             self, selector: #selector(noteForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil)
-        // 1.0.45/1.0.46：锁屏断开重连。锁屏会杀掉录屏广播（iOS 行为），解锁后须重新开播。
-        // 切后台那一刻记下来（App 被挂起前一定能收到 didEnterBackground；
-        // 锁屏通知依赖开机密码/数据保护，不可靠）。解锁回镜像界面时自动弹选择器。
+        // 1.0.45/1.0.46/1.0.47：锁屏断开重连。锁屏会杀掉录屏广播（iOS 行为），解锁后须重新开播。
+        // 切后台那一刻记下来（App 被挂起前一定能收到 didEnterBackground）。
+        // 1.0.47 再加锁屏通知：有开机密码的机子锁屏时一定会发，收到它就等于确认
+        // 广播已被锁屏杀掉，解锁回前台不必等看门狗，直接弹选择器（约 0 秒）。
+        // 没密码的机子发不出锁屏通知，走 didEnterBackground + 看门狗兜底路（约 3 秒）。
         NotificationCenter.default.addObserver(
             self, selector: #selector(noteEnteredBackground),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(noteDeviceLocked),
+            name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     }
 
-    /// 回前台：心跳基线刷成现在，防看门狗拿切后台前的旧时间戳误判扩展已死。
+    /// 回前台：心跳基线刷成“3 秒前”，防看门狗拿切后台前的旧时间戳误判扩展已死，
+    /// 同时只给 3 秒宽限（够等一轮 2 秒心跳），扩展真死了 3 秒后就判死。
     @objc private func noteForeground() {
-        lastHeartbeatAt = Date()
+        lastHeartbeatAt = Date() - 3.0
     }
 
     /// 锁屏断开后待重连（1.0.45）：锁屏时正在镜像，广播会被 iOS 杀掉，记下来，
     /// 解锁回镜像界面时自动弹开播选择器。只记一次，重连尝试后清掉。
     private(set) var needsReconnectAfterLock = false
+
+    /// 锁屏已确认杀掉广播（1.0.47）：收到锁屏通知时正在镜像，广播必死无疑。
+    /// 有这个标记，解锁回前台可直接断言已死、立即弹选择器，不必等看门狗。
+    private(set) var lockKilledBroadcast = false
+
+    /// 锁屏通知到了：若正在镜像，广播马上会被 iOS 杀掉，记一笔“已确认死”。
+    /// 锁屏通知在 App 被挂起前送达，所以这里还能跑。
+    @objc private func noteDeviceLocked() {
+        if isMirroring {
+            lockKilledBroadcast = true
+            needsReconnectAfterLock = true
+        }
+    }
 
     /// 切后台了：若正在镜像，广播可能被杀（锁屏一定会杀），记一笔待重连。
     /// didEnterBackground 在 App 被挂起前一定送达，所以这里还能跑。
@@ -75,6 +95,26 @@ final class MirrorCastController: NSObject {
         if isMirroring {
             needsReconnectAfterLock = true
         }
+    }
+
+    /// 锁屏断开后立即重连（1.0.47）：解锁回前台时调，约 0 秒弹选择器。
+    /// 只有锁屏通知确认过“广播已死”才走这条路：锁屏必杀广播，isMirroring
+    /// 那个旧的 true 可以直接翻回 false，不必等看门狗。
+    /// 切后台没锁屏时广播可能还活着，绝不能硬判死，走下面的看门狗路。
+    /// 返回 true 表示已弹出选择器。
+    @discardableResult
+    func reconnectAfterLockImmediately(from presenter: UIViewController) -> Bool {
+        guard lockKilledBroadcast else { return false }
+        lockKilledBroadcast = false
+        needsReconnectAfterLock = false
+        if isMirroring {
+            setMirroring(false)
+        }
+        guard UIApplication.shared.applicationState == .active else { return false }
+        guard presenter.isViewLoaded, presenter.view.window != nil else { return false }
+        onRequestOpenNavigation?()
+        startMirror(from: presenter)
+        return true
     }
 
     /// 锁屏断开后重连（1.0.45）：解锁回镜像界面时调。自动弹开播选择器，
@@ -89,6 +129,7 @@ final class MirrorCastController: NSObject {
         // 若先清标记再返回，这一枪就白白消耗掉，之后再也不会重连。
         guard !isMirroring else { return false }
         needsReconnectAfterLock = false
+        lockKilledBroadcast = false
         guard UIApplication.shared.applicationState == .active else { return false }
         // 防线（1.0.30 同款）：view 还没进 window 时不弹选择器，系统弹框没地方挂会闪退。
         guard presenter.isViewLoaded, presenter.view.window != nil else { return false }
@@ -264,6 +305,7 @@ final class MirrorCastController: NSObject {
     func stopMirror() {
         guard isMirroring else { return }
         needsReconnectAfterLock = false
+        lockKilledBroadcast = false
         triggerPicker()
     }
 
