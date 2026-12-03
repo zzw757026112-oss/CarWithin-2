@@ -168,16 +168,17 @@ final class ScreenScaler {
         ctx.translateBy(x: 0, y: CGFloat(outHeight))
         ctx.scaleBy(x: 1, y: -1)
         if let elapsed, elapsed < 0.35 {
+            // 缓动用 Double 算，传给 CGContext/CGFloat 的接口时再转 CGFloat。
             let p = max(0, min(1, elapsed / 0.35))
             let e = 1 - pow(1 - p, 3)
             let s = 0.90 + 0.10 * e
             let f = CGFloat(outWidth) / 848
-            let dy = (1 - e) * 36 * f
+            let dy = CGFloat((1 - e) * 36) * f
             let cx = CGFloat(outWidth) / 2
             let cy = 350 * CGFloat(outHeight) / 480
-            ctx.setAlpha(e)
+            ctx.setAlpha(CGFloat(e))
             ctx.translateBy(x: cx, y: cy + dy)
-            ctx.scaleBy(x: s, y: s)
+            ctx.scaleBy(x: CGFloat(s), y: CGFloat(s))
             ctx.translateBy(x: -cx, y: -cy)
         }
         ctx.draw(dialog, in: CGRect(x: 0, y: 0, width: outWidth, height: outHeight))

@@ -115,16 +115,17 @@ final class InstrumentVideoCanvas {
         if let shownAt {
             let elapsed = Date().timeIntervalSince(shownAt)
             if elapsed < 0.35 {
+                // 缓动用 Double 算，传给 Core Image/CGFloat 的接口时再转 CGFloat。
                 let p = max(0, min(1, elapsed / 0.35))
                 let e = 1 - pow(1 - p, 3)
                 let s = 0.90 + 0.10 * e
-                let dy = (1 - e) * 36 * factor
+                let dy = (1 - e) * 36 * Double(factor)
                 let cx = bounds.width / 2
                 let cy = 130 * factor
                 let t = CGAffineTransform(translationX: -cx, y: -cy)
-                    .concatenating(CGAffineTransform(scaleX: s, y: s))
-                    .concatenating(CGAffineTransform(translationX: cx, y: cy - dy))
-                positioned = positioned.transformed(by: t).applyingAlpha(e)
+                    .concatenating(CGAffineTransform(scaleX: CGFloat(s), y: CGFloat(s)))
+                    .concatenating(CGAffineTransform(translationX: cx, y: cy - CGFloat(dy)))
+                positioned = positioned.transformed(by: t).applyingAlpha(CGFloat(e))
             }
         }
         return positioned.composited(over: canvas).cropped(to: bounds)
