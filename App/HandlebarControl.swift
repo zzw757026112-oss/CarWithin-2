@@ -2,12 +2,19 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位）。
 ///
-/// 映射（用户 2026-12-03 定，1.0.55 修）：
-///   音量加（单击）= 上，音量减（单击）= 下，
-///   双击音量加 = 确认，双击音量减 = 返回。
+/// 映射（用户 2026-12-03 定，1.0.55 修、1.0.56 撤双击后）：
+///   滚轮往上滚 = 上，滚轮往下滚 = 下，
+///   按下滚轮（播放暂停）= 确认，长按滚轮 = 返回。
 ///   左右（上一曲/下一曲）用户 2026-12-03 说算了、不要了。
+///
+/// 注意（用户 2026-12-03 14:58 纠正）：车把是**一个滚轮**，不是几个独立按键。
+/// 滚轮往上滚是加音量、往下滚是减音量，按下是播放暂停——没法双击。
+/// 1.0.55 的“双击音量加=确认、双击音量减=返回”是错的（滚轮连滚两下就是
+/// 往上/下两格，会被误认成确认/返回），1.0.56 撤掉，确认/返回只能走滚轮按下
+///（播放暂停键），也就是 MPRemoteCommandCenter 那条路，必须把正在播放位
+/// 真正占住才行。
 ///
 /// 原理：方向统一发给 CarPlay 的旋钮 HID（`receiver.press`），iOS 自己移焦点，
 /// 不用猜 CarPlay 界面布局、不用自己画焦点、不用合成点击——旋钮就是
@@ -16,15 +23,15 @@ import UIKit
 ///   确认 = .select，返回 = .back。
 ///
 /// 输入来源：
-///   音量加/减走 AVAudioSession.outputVolume 的 KVO（可靠，任何 App 播放都触发），
+///   滚轮上下走 AVAudioSession.outputVolume 的 KVO（可靠，任何 App 播放都触发），
 ///   认出方向后把音量弹回目标值（这样导航不改音量）；目标值取开启时的音量，
 ///   若在 0 或 1 的尽头则先挪到 0.5，保证上下都有余量。
-///   确认/返回改走音量键双击（1.0.55）：单击等 0.3 秒看第二下有没有来，
-///   两下同向就是确认/返回，只一下就是上/下。单击会有 0.3 秒延迟（要等双击窗口），
-///   这是双击判定必须付的代价。
-///   上一曲/下一曲/播放暂停仍走 MPRemoteCommandCenter（尽力拦截；1.0.50–1.0.54
-///   四轮实车测都没效果，CarPlayAudio 会重置音频会话、占位抢不过它，所以
-///   确认/返回不再指望这条路，只留着当备用）。
+///   滚轮按下/长按走 MPRemoteCommandCenter（togglePlayPause）：按下=确认，
+///   0.35 秒内再按一下（长按重复发命令也算）=返回。
+///   这条路要通，必须让系统认定 CarWithin 正在播放（不可混音 .playback 会话
+///   + 真在播的无声音频 + nowPlayingInfo）。1.0.50–1.0.54 四轮都没通，
+///   1.0.56 改用 AVAudioPlayer+静音 WAV（照春风，AVAudioEngine 在 CarPlay
+///   会话下可能悄悄启动失败）并加定时保活（无声停了就重播、重抢正在播放位）。
 final class HandlebarControl {
     /// 设置开关（UserDefaults key），默认关。
     static let enabledKey = "carwithin.handlebar.enabled"
@@ -54,11 +61,6 @@ final class HandlebarControl {
     /// 播放暂停的双击/长按判定：第一下先等 0.35 秒，第二下到了就是返回，没到就是确认。
     private var playPauseWorkItem: DispatchWorkItem?
     private var playPausePending = false
-    /// 音量键双击判定（1.0.55）：单击先等 0.3 秒看第二下有没有来，两下同向
-    /// 就是确认/返回，只一下就是上/下。单击因此有 0.3 秒延迟。
-    private var volumeTapWorkItem: DispatchWorkItem?
-    private var volumeTapPendingIsUp: Bool?
-    private var lastVolumeTapTime: TimeInterval = 0
     /// 上一次判定时是否在接管：刚变成“该接管”那一刻记下目标音量。
     private var wasHandling = false
     /// 闭包版 addTarget(handler:) 返回的 token，stop 时用它注销。
@@ -128,39 +130,67 @@ final class HandlebarControl {
 
     // MARK: - 无声音频（让系统认定本 App 正在播放，AVRCP 命令才会发过来）
 
-    private var silentEngine: AVAudioEngine?
-    private var silentPlayer: AVAudioPlayerNode?
+    private var silentPlayer: AVAudioPlayer?
+
+    /// 1 秒静音 WAV（8kHz 单声道 16-bit PCM，全零），照春风 SilentWAV 的做法。
+    private static func makeSilentWAV(sampleRate: Int = 8000, seconds: Double = 1) -> Data {
+        let frames = Int(Double(sampleRate) * seconds)
+        let dataSize = frames * 2 // 16-bit 单声道
+        var w = Data(capacity: 44 + dataSize)
+        func u32(_ v: UInt32) { w.append(contentsOf: withUnsafeBytes(of: v.littleEndian) { Array($0) }) }
+        func u16(_ v: UInt16) { w.append(contentsOf: withUnsafeBytes(of: v.littleEndian) { Array($0) }) }
+        w.append(contentsOf: "RIFF".utf8); u32(UInt32(36 + dataSize))
+        w.append(contentsOf: "WAVE".utf8)
+        w.append(contentsOf: "fmt ".utf8); u32(16)
+        u16(1) // PCM
+        u16(1) // 单声道
+        u32(UInt32(sampleRate))
+        u32(UInt32(sampleRate * 2)) // byte rate
+        u16(2) // block align
+        u16(16) // bits
+        w.append(contentsOf: "data".utf8); u32(UInt32(dataSize))
+        w.append(Data(count: dataSize)) // 全零 = 静音
+        return w
+    }
 
     /// 播 1 秒静音循环（无声，只为占住“正在播放”）。音量 0.01（照春风的
     /// 做法：静音 PCM 循环、音量 0.01，几乎听不见，但让系统认定在播）。
+    /// 1.0.56：改用 AVAudioPlayer + 静音 WAV。之前用的 AVAudioEngine 在
+    /// CarPlay 会话下可能悄悄启动失败（错误被吞掉、无声没播起来），占位
+    /// 就失效了——1.0.53/1.0.54 按下没效果很可能就是这个原因。
+    /// AVAudioPlayer 更简单可靠。
     private func startSilentAudio() {
-        guard silentEngine == nil else { return }
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        player.volume = 0.01
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: nil)
-        let format = engine.mainMixerNode.outputFormat(forBus: 0)
-        let frameCount = AVAudioFrameCount(format.sampleRate) // 1 秒
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return }
-        buffer.frameLength = frameCount // 全零 = 静音
-        player.scheduleBuffer(buffer, at: nil, options: .loops)
+        if let player = silentPlayer, player.isPlaying { return }
         do {
-            try engine.start()
+            let player = try AVAudioPlayer(data: Self.makeSilentWAV())
+            player.volume = 0.01
+            player.numberOfLoops = -1 // 无限循环
+            player.prepareToPlay()
             player.play()
-            silentEngine = engine
             silentPlayer = player
         } catch {
-            silentEngine = nil
             silentPlayer = nil
         }
     }
 
     private func stopSilentAudio() {
         silentPlayer?.stop()
-        silentEngine?.stop()
         silentPlayer = nil
-        silentEngine = nil
+    }
+
+    /// 定时保活（1.0.56）：无声音频若停了（被 CarPlay 音频打断、会话被停用），
+    /// 正在播放位就丢了、滚轮按下收不到。2 秒定时器里查一次，停了就重播并重
+    /// 置 nowPlayingInfo，把位抢回来。
+    private func keepAliveNowPlaying() {
+        guard didClaimNowPlaying, isEnabled, shouldHandle() else { return }
+        guard silentPlayer == nil || silentPlayer?.isPlaying != true else { return }
+        startSilentAudio()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: "CarWithin",
+            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+            MPMediaItemPropertyPlaybackDuration: 3600.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
+        ]
     }
 
     init() {
@@ -200,9 +230,11 @@ final class HandlebarControl {
         // 1.0.52：每 2 秒主动查一次接管状态。只靠按键触发 claim 不够——
         // 用户先按切歌键时命令还没发过来，isHandlingNow 不会被调到，占位
         // 永远等不到；定时查让 CarPlay 一跑起来就占位，不用先按音量键。
+        // 1.0.56：顺带做保活——无声音频若停了就重播、重抢正在播放位。
         stateTimer?.invalidate()
         stateTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             _ = self?.isHandlingNow()
+            self?.keepAliveNowPlaying()
         }
     }
 
@@ -222,9 +254,6 @@ final class HandlebarControl {
         togglePlayPauseToken = nil
         playPauseWorkItem?.cancel()
         playPauseWorkItem = nil
-        volumeTapWorkItem?.cancel()
-        volumeTapWorkItem = nil
-        volumeTapPendingIsUp = nil
     }
 
     /// 接管开始时调：记下当前音量当目标值（在尽头则挪到 0.5，保证上下都有余量）。
@@ -251,6 +280,15 @@ final class HandlebarControl {
         lastVolume = newVolume
         guard isHandlingNow() else { return }
         guard abs(newVolume - oldVolume) > 0.001 else { return }
+        // 1.0.56：双击撤掉（滚轮没法双击，1.0.55 错了）。恢复单击立即发上/下，
+        // 不等双击窗口，延迟也没了。
+        // 上下方向按用户要求调换回来：滚轮往上滚 = knobPrevious（上），
+        // 滚轮往下滚 = knobNext（下）。
+        if newVolume > oldVolume {
+            onControl(.knobPrevious) // 滚轮往上滚 = 上
+        } else {
+            onControl(.knobNext) // 滚轮往下滚 = 下
+        }
         // 1.0.51 修：别每按一次都弹回音量（那是 1.0.50 延迟的主因：每按一次就
         // 走一遍 MPVolumeView 滑杆、触发一次多余 KVO）。
         // 改成只在快到尽头（>0.9 或 <0.1）时才弹回 0.5，平时让音量随按键漂，
@@ -259,41 +297,6 @@ final class HandlebarControl {
             setSystemVolume(0.5)
             lastVolume = 0.5
         }
-        // 1.0.55：确认/返回改走音量键双击。单击等 0.3 秒看第二下有没有来：
-        // 0.3 秒内同向再来一下就是双击（音量加=确认，音量减=返回），
-        // 没来就是单击（音量加=上，音量减=下）。
-        // 上下方向按用户要求调换回来：音量加 = knobPrevious，音量减 = knobNext。
-        let isUp = newVolume > oldVolume
-        let now = Date().timeIntervalSince1970
-        if let pendingIsUp = volumeTapPendingIsUp, pendingIsUp == isUp, now - lastVolumeTapTime < 0.3 {
-            // 双击：取消等着的那一下单击，改发确认/返回。
-            volumeTapWorkItem?.cancel()
-            volumeTapWorkItem = nil
-            volumeTapPendingIsUp = nil
-            lastVolumeTapTime = 0
-            if isUp {
-                onControl(.select) // 双击音量加 = 确认
-            } else {
-                onControl(.back) // 双击音量减 = 返回
-            }
-            return
-        }
-        // 单击候选：先等 0.3 秒，第二下没来再发上/下。
-        volumeTapWorkItem?.cancel()
-        volumeTapPendingIsUp = isUp
-        lastVolumeTapTime = now
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.volumeTapWorkItem = nil
-            self.volumeTapPendingIsUp = nil
-            if isUp {
-                self.onControl(.knobPrevious) // 音量加 = 上
-            } else {
-                self.onControl(.knobNext) // 音量减 = 下
-            }
-        }
-        volumeTapWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
     }
 
     private func setSystemVolume(_ value: Float) {
