@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01）。
 ///
 /// 映射（用户 2026-12-03 定）：
 ///   音量加 = 上，音量减 = 下，上一曲 = 左，下一曲 = 右，
@@ -83,20 +83,22 @@ final class HandlebarControl {
     /// 占住“正在播放”位：切歌/播放暂停键的蓝牙命令（AVRCP）只发给正在播放的 App。
     /// 没放音乐时没人占位，命令直接丢了、CarWithin 根本收不到——所以接管开始时
     /// CarWithin 自己把 nowPlayingInfo 置上，让系统把命令发给它。
-    /// 1.0.52 修：只置标题不够，系统不认。必须把播放速率置成 1.0（告诉系统
-    /// “正在播”）、给个时长/进度，并且把音频会话激活，否则系统还是不把
-    /// AVRCP 命令发过来（1.0.51 实车测：占位了但左右/确认/返回还是没反应）。
-    /// 1.0.53 修：1.0.52 还是不行。光置 nowPlayingInfo + 激活会话不够——
-    /// 系统要看到 App 真的在出声才认“正在播放”。所以接管时再播一段无声音频
-    /// （1 秒静音循环），让系统认定 CarWithin 正在播放，AVRCP 命令才会发过来。
-    /// 同时把会话 category 置成 .playback（可混音，不抢音乐 App 的声道），
-    /// 并显式把三个命令的 isEnabled 置 true。
+    /// 1.0.54 修（对照春风 opencfmoto-ios 的 HandlebarRemote.swift 查实）：
+    /// 春风的确认/返回也是走 MPRemoteCommandCenter（togglePlayPause→select，
+    /// next→forward，previous→backward），音量监听只是实验性的、可选的路径，
+    /// 默认是关的。关键差在会话：春风用的是**不可混音**的 `.playback`
+    ///（`options: []`），注释写明“iOS 只把 AVRCP 发给正在播放的 App，
+    /// 而正在播放的 App 需要一个不可混音、真正在播的 .playback 会话”。
+    /// 我 1.0.53 用的是 `.mixWithOthers`（可混音），系统根本不认 CarWithin
+    /// 是正在播放的 App，命令还是发不过来。改成不可混音。
+    /// 代价（春风也一样）：开接管会打断正在放的音乐（音乐 App 会暂停），
+    /// 关接管或音乐 App 重新播放时会把它抢回去。
     /// 注意：这会暂时顶掉音乐 App 的锁屏正在播放显示，退出接管时还回去。
     private func claimNowPlaying() {
         guard !didClaimNowPlaying else { return }
         let session = AVAudioSession.sharedInstance()
-        // category 置成 playback（可混音），否则系统不把本 App 当播放方。
-        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        // 不可混音 .playback（options 为空）：只有这样系统才认本 App 是正在播放。
+        try? session.setCategory(.playback, mode: .default, options: [])
         try? session.setActive(true)
         startSilentAudio()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
@@ -121,11 +123,13 @@ final class HandlebarControl {
     private var silentEngine: AVAudioEngine?
     private var silentPlayer: AVAudioPlayerNode?
 
-    /// 播 1 秒静音循环（无声，只为占住“正在播放”）。
+    /// 播 1 秒静音循环（无声，只为占住“正在播放”）。音量 0.01（照春风的
+    /// 做法：静音 PCM 循环、音量 0.01，几乎听不见，但让系统认定在播）。
     private func startSilentAudio() {
         guard silentEngine == nil else { return }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
+        player.volume = 0.01
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: nil)
         let format = engine.mainMixerNode.outputFormat(forBus: 0)
