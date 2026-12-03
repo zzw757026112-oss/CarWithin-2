@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)）。
 ///
 /// 映射（用户 2026-12-03 定）：
 ///   音量加 = 上，音量减 = 下，上一曲 = 左，下一曲 = 右，
@@ -53,6 +53,10 @@ final class HandlebarControl {
     private var playPausePending = false
     /// 上一次判定时是否在接管：刚变成“该接管”那一刻记下目标音量。
     private var wasHandling = false
+    /// 闭包版 addTarget(handler:) 返回的 token，stop 时用它注销。
+    private var previousTrackToken: Any?
+    private var nextTrackToken: Any?
+    private var togglePlayPauseToken: Any?
 
     /// 当前是否该接管（开关开着且在 CarPlay 界面且 CarPlay 已连接）。
     /// 刚变成“该接管”那一刻记下目标音量（在尽头则挪到 0.5）。
@@ -70,16 +74,31 @@ final class HandlebarControl {
         targetVolume = lastVolume
     }
 
+    deinit {
+        stop()
+    }
+
     /// 开始监听（App 启动时调一次；开关与接管条件在回调里再判）。
     func start() {
         volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
             guard let self, let newVolume = change.newValue else { return }
             self.handleVolumeChange(newVolume)
         }
+        // 1.0.50 修：切歌/播放暂停改用闭包版 addTarget(handler:)。
+        // selector 版 addTarget(self, action:) 在纯 Swift 类（非 NSObject 子类）上
+        // 注册时直接 doesNotRecognizeSelector 闪退——1.0.48、1.0.49 两次崩溃日志
+        // 都是同一处（HandlebarControl.start() → addTarget:action:usingExtendedStatus:），
+        // 带 event 参数的签名也没救。闭包版不走 selector，不会再崩。
         let center = MPRemoteCommandCenter.shared()
-        center.previousTrackCommand.addTarget(self, action: #selector(handlePreviousTrack))
-        center.nextTrackCommand.addTarget(self, action: #selector(handleNextTrack))
-        center.togglePlayPauseCommand.addTarget(self, action: #selector(handleTogglePlayPause))
+        previousTrackToken = center.previousTrackCommand.addTarget { [weak self] _ in
+            self?.handlePreviousTrack() ?? .commandFailed
+        }
+        nextTrackToken = center.nextTrackCommand.addTarget { [weak self] _ in
+            self?.handleNextTrack() ?? .commandFailed
+        }
+        togglePlayPauseToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.handleTogglePlayPause() ?? .commandFailed
+        }
     }
 
     /// 停止监听（一般不用调，单例跟 App 同寿）。
@@ -87,9 +106,12 @@ final class HandlebarControl {
         volumeObservation?.invalidate()
         volumeObservation = nil
         let center = MPRemoteCommandCenter.shared()
-        center.previousTrackCommand.removeTarget(self)
-        center.nextTrackCommand.removeTarget(self)
-        center.togglePlayPauseCommand.removeTarget(self)
+        if let token = previousTrackToken { center.previousTrackCommand.removeTarget(token) }
+        if let token = nextTrackToken { center.nextTrackCommand.removeTarget(token) }
+        if let token = togglePlayPauseToken { center.togglePlayPauseCommand.removeTarget(token) }
+        previousTrackToken = nil
+        nextTrackToken = nil
+        togglePlayPauseToken = nil
         playPauseWorkItem?.cancel()
         playPauseWorkItem = nil
     }
@@ -148,20 +170,21 @@ final class HandlebarControl {
     }
 
     // MARK: - 上一曲/下一曲/播放暂停（左/右/确认/返回）
+    // 纯 Swift 方法，由 addTarget(handler:) 的闭包直接调，不走 selector。
 
-    @objc private func handlePreviousTrack(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+    private func handlePreviousTrack() -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
         onControl(.knobPrevious) // 上一曲 = 左 = 上一项
         return .success
     }
 
-    @objc private func handleNextTrack(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+    private func handleNextTrack() -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
         onControl(.knobNext) // 下一曲 = 右 = 下一项
         return .success
     }
 
-    @objc private func handleTogglePlayPause(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+    private func handleTogglePlayPause() -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
         if playPausePending {
             // 0.35 秒内第二下：长按（按住重复发命令）或双击 = 返回。
