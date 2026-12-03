@@ -62,8 +62,14 @@ final class MirrorCastController: NSObject {
             DispatchQueue.main.async {
                 let controller = unmanaged.takeUnretainedValue()
                 if isHeartbeat {
-                    // 心跳只续时间：证明扩展还活着、还在播；状态本身由开播/停播通知管。
+                    // 心跳只续时间：证明扩展还活着、还在播。
                     controller.lastHeartbeatAt = Date()
+                    // 1.0.42：心跳本身就是“扩展在播”的证明。开播通知只发一次，
+                    // 若 App 当时被挂起/通知没送达，isMirroring 会一直是 false，
+                    // 仪表出画面了但按钮三角不变——收到心跳就自己纠回 true。
+                    if !controller.isMirroring {
+                        controller.setMirroring(true)
+                    }
                     return
                 }
                 if started { controller.broadcastDidStart() }
