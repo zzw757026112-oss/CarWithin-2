@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修）。
 ///
 /// 映射（用户 2026-12-03 定，1.0.55 修、1.0.56 撤双击后）：
 ///   滚轮往上滚 = 上，滚轮往下滚 = 下，
@@ -61,6 +61,37 @@ final class HandlebarControl {
     /// 播放暂停的双击/长按判定：第一下先等 0.35 秒，第二下到了就是返回，没到就是确认。
     private var playPauseWorkItem: DispatchWorkItem?
     private var playPausePending = false
+    /// 诊断（1.0.58）：实车上看按下到底卡在哪一步。
+    /// 上次收到滚轮按下（toggle/play/pause 命令）的时间与种类。
+    private(set) var lastPressAt: Date?
+    private(set) var lastPressKind = ""
+    /// 上次滚轮滚动（音量变化）的时间——对照项：它会变、按下不变，
+    /// 就说明按下真的没发到 App（而不是诊断页没刷新）。
+    private(set) var lastVolumeScrollAt: Date?
+    /// 正在播放位诊断：占住没、无声在播没。
+    var diagnosticNowPlaying: String {
+        guard didClaimNowPlaying else { return "未占住" }
+        return (silentPlayer?.isPlaying == true) ? "已占住·无声在播" : "已占住·无声停了"
+    }
+    /// 上次收到按下诊断。
+    var diagnosticLastPress: String {
+        guard let at = lastPressAt else { return "从未收到" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return "\(f.string(from: at)) \(lastPressKind)"
+    }
+    /// 上次滚轮滚动诊断（对照项）。
+    var diagnosticLastScroll: String {
+        guard let at = lastVolumeScrollAt else { return "从未滚动" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: at)
+    }
+    /// 接管状态诊断。
+    var diagnosticHandling: String {
+        guard isEnabled else { return "未接管（开关关）" }
+        return shouldHandle() ? "接管中" : "未接管（不在 CarPlay 界面）"
+    }
     /// 上一次判定时是否在接管：刚变成“该接管”那一刻记下目标音量。
     private var wasHandling = false
     /// 闭包版 addTarget(handler:) 返回的 token，stop 时用它注销。
@@ -298,6 +329,8 @@ final class HandlebarControl {
         lastVolume = newVolume
         guard isHandlingNow() else { return }
         guard abs(newVolume - oldVolume) > 0.001 else { return }
+        // 诊断对照项：记下这次滚动的时间。
+        lastVolumeScrollAt = Date()
         // 1.0.56：双击撤掉（滚轮没法双击，1.0.55 错了）。恢复单击立即发上/下，
         // 不等双击窗口，延迟也没了。
         // 上下方向按用户要求调换回来：滚轮往上滚 = knobPrevious（上），
@@ -351,6 +384,10 @@ final class HandlebarControl {
     }
 
     private func handleTogglePlayPause() -> MPRemoteCommandHandlerStatus {
+        // 诊断：先记下这次按下（在接管判定之前）。用户按了滚轮、这里没变，
+        // 就说明命令根本没发到 App；这里变了但没确认，就是接管判定拦住了。
+        lastPressAt = Date()
+        lastPressKind = "播放暂停"
         guard isHandlingNow() else { return .commandFailed }
         if playPausePending {
             // 0.35 秒内第二下：长按（按住重复发命令）或双击 = 返回。
