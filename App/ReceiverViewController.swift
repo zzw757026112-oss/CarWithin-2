@@ -4564,7 +4564,6 @@ final class ThanksViewController: UIViewController {
         let bullets = [
             CWL("自动启动：车机蓝牙就绪后自动启动 CarPlay 与九号投屏"),
             CWL("自动重开：自动启动 5 秒后重开一次，解决首次会话仪表不显示"),
-            CWL("carwithin:// 跳转：插件可直接跳转打开 CarWithin"),
             CWL("iOS 16 适配：三处补丁，iOS 16.4.1 上正常使用"),
             CWL("九号配对：配对后官方九号 App 仍可同时连接，不会互斥"),
             CWL("镜像投屏：整块 iPhone 屏幕投到仪表，任何 App、视频、导航都能显示")
