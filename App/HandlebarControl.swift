@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）；1.0.60 把其余可能发来的命令也注册上（快进/快退/跳过/停止），1.0.59 实车证明占位没问题但按下还是从未收到，命令可能不是 toggle/play/pause 而是另一种）。
 ///
 /// 映射（用户 2026-12-03 定，1.0.55 修、1.0.56 撤双击后）：
 ///   滚轮往上滚 = 上，滚轮往下滚 = 下，
@@ -112,6 +112,12 @@ final class HandlebarControl {
     private var togglePlayPauseToken: Any?
     private var playToken: Any?
     private var pauseToken: Any?
+    /// 1.0.60：其余可能发来的命令的 token（快进/快退/跳过/停止）。
+    private var seekForwardToken: Any?
+    private var seekBackwardToken: Any?
+    private var skipForwardToken: Any?
+    private var skipBackwardToken: Any?
+    private var stopToken: Any?
     /// 是否占住了“正在播放”位：切歌/播放暂停键（AVRCP）只会发给正在播放的 App，
     /// 没放音乐时没人占位、命令就没地方去，所以接管时 CarWithin 自己占位。
     private var didClaimNowPlaying = false
@@ -288,6 +294,30 @@ final class HandlebarControl {
         pauseToken = center.pauseCommand.addTarget { [weak self] _ in
             self?.handleTogglePlayPause() ?? .commandFailed
         }
+        // 1.0.60：把其余可能发来的命令也注册上（快进/快退/跳过/停止）。1.0.59
+        // 实车诊断证明占位没问题（15:46:49 占住、无声在播），但按下还是从未收到——
+        // 命令可能根本不是 toggle/play/pause，而是另一种。都走同一个按下处理
+        // （确认/长按返回），种类记下来，诊断里能看到车把到底发的是哪一种。
+        center.seekForwardCommand.isEnabled = true
+        center.seekBackwardCommand.isEnabled = true
+        center.skipForwardCommand.isEnabled = true
+        center.skipBackwardCommand.isEnabled = true
+        center.stopCommand.isEnabled = true
+        seekForwardToken = center.seekForwardCommand.addTarget { [weak self] _ in
+            self?.handleTogglePlayPause(kind: "快进") ?? .commandFailed
+        }
+        seekBackwardToken = center.seekBackwardCommand.addTarget { [weak self] _ in
+            self?.handleTogglePlayPause(kind: "快退") ?? .commandFailed
+        }
+        skipForwardToken = center.skipForwardCommand.addTarget { [weak self] _ in
+            self?.handleTogglePlayPause(kind: "跳过前进") ?? .commandFailed
+        }
+        skipBackwardToken = center.skipBackwardCommand.addTarget { [weak self] _ in
+            self?.handleTogglePlayPause(kind: "跳过后退") ?? .commandFailed
+        }
+        stopToken = center.stopCommand.addTarget { [weak self] _ in
+            self?.handleTogglePlayPause(kind: "停止") ?? .commandFailed
+        }
         // 1.0.52：每 2 秒主动查一次接管状态。只靠按键触发 claim 不够——
         // 用户先按切歌键时命令还没发过来，isHandlingNow 不会被调到，占位
         // 永远等不到；定时查让 CarPlay 一跑起来就占位，不用先按音量键。
@@ -312,11 +342,21 @@ final class HandlebarControl {
         if let token = togglePlayPauseToken { center.togglePlayPauseCommand.removeTarget(token) }
         if let token = playToken { center.playCommand.removeTarget(token) }
         if let token = pauseToken { center.pauseCommand.removeTarget(token) }
+        if let token = seekForwardToken { center.seekForwardCommand.removeTarget(token) }
+        if let token = seekBackwardToken { center.seekBackwardCommand.removeTarget(token) }
+        if let token = skipForwardToken { center.skipForwardCommand.removeTarget(token) }
+        if let token = skipBackwardToken { center.skipBackwardCommand.removeTarget(token) }
+        if let token = stopToken { center.stopCommand.removeTarget(token) }
         previousTrackToken = nil
         nextTrackToken = nil
         togglePlayPauseToken = nil
         playToken = nil
         pauseToken = nil
+        seekForwardToken = nil
+        seekBackwardToken = nil
+        skipForwardToken = nil
+        skipBackwardToken = nil
+        stopToken = nil
         playPauseWorkItem?.cancel()
         playPauseWorkItem = nil
     }
@@ -399,11 +439,13 @@ final class HandlebarControl {
         return .success
     }
 
-    private func handleTogglePlayPause() -> MPRemoteCommandHandlerStatus {
+    private func handleTogglePlayPause(kind: String = "播放暂停") -> MPRemoteCommandHandlerStatus {
         // 诊断：先记下这次按下（在接管判定之前）。用户按了滚轮、这里没变，
         // 就说明命令根本没发到 App；这里变了但没确认，就是接管判定拦住了。
+        // kind 是命令种类（1.0.60 起，快进/快退/跳过/停止也会记进来），
+        // 诊断里能看到车把到底发的是哪一种。
         lastPressAt = Date()
-        lastPressKind = "播放暂停"
+        lastPressKind = kind
         guard isHandlingNow() else { return .commandFailed }
         if playPausePending {
             // 0.35 秒内第二下：长按（按住重复发命令）或双击 = 返回。
