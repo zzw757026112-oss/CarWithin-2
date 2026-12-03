@@ -45,6 +45,8 @@ final class HandlebarControl {
     private var snappingVolume = false
     /// 音量滑杆（MPVolumeView 里那个），用来用代码改系统音量。
     private var volumeSlider: UISlider?
+    /// 强持有 MPVolumeView：slider 是它的子视图，不留着它，slider 会跟着释放成野指针。
+    private var retainedVolumeView: MPVolumeView?
 
     /// 播放暂停的双击/长按判定：第一下先等 0.35 秒，第二下到了就是返回，没到就是确认。
     private var playPauseWorkItem: DispatchWorkItem?
@@ -134,8 +136,10 @@ final class HandlebarControl {
         if volumeSlider == nil {
             let volumeView = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
             volumeSlider = volumeView.subviews.compactMap { $0 as? UISlider }.first
-            // 不加进界面，只借它的滑杆改音量；volumeView 自身被 slider 强引用着不会释放。
-            _ = volumeView
+            // 1.0.49 修：volumeView 必须留着。之前用 `_ = volumeView` 丢弃，
+            // 函数返回就释放，slider 是它的子视图跟着释放，volumeSlider 成野指针，
+            // 下次调 setValue 直接 crash。改成强引用持有。
+            retainedVolumeView = volumeView
         }
         guard let slider = volumeSlider else { return }
         snappingVolume = true
@@ -145,19 +149,19 @@ final class HandlebarControl {
 
     // MARK: - 上一曲/下一曲/播放暂停（左/右/确认/返回）
 
-    @objc private func handlePreviousTrack() -> MPRemoteCommandHandlerStatus {
+    @objc private func handlePreviousTrack(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
         onControl(.knobPrevious) // 上一曲 = 左 = 上一项
         return .success
     }
 
-    @objc private func handleNextTrack() -> MPRemoteCommandHandlerStatus {
+    @objc private func handleNextTrack(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
         onControl(.knobNext) // 下一曲 = 右 = 下一项
         return .success
     }
 
-    @objc private func handleTogglePlayPause() -> MPRemoteCommandHandlerStatus {
+    @objc private func handleTogglePlayPause(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
         if playPausePending {
             // 0.35 秒内第二下：长按（按住重复发命令）或双击 = 返回。
