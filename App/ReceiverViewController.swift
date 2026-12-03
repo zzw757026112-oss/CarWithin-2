@@ -652,6 +652,35 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroStack.addArrangedSubview(manualNinebotNaviButton)
         refreshManualNinebotNaviButton()
 
+        // 车把按键（1.0.62）：开关 + 按键说明移到 CarPlay 主页（hero 卡片里，
+        // 两个大按钮下面），不再藏在设置里。页面是滚动的，只多一行开关 + 几行
+        // 说明，不会挤；中间加一条分隔线，跟上面两个按钮分开。
+        // 诊断行已在 1.0.62 删掉。
+        let handlebarSeparator = UIView()
+        handlebarSeparator.backgroundColor = .separator
+        handlebarSeparator.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        heroStack.addArrangedSubview(handlebarSeparator)
+        let handlebarIcon = UIImageView(image: UIImage(systemName: "steeringwheel"))
+        handlebarIcon.tintColor = .systemBlue
+        handlebarIcon.contentMode = .scaleAspectFit
+        handlebarIcon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        let handlebarTitle = UILabel()
+        handlebarTitle.text = CWL("车把按键控制 CarPlay")
+        handlebarTitle.font = .preferredFont(forTextStyle: .headline)
+        handlebarTitle.adjustsFontForContentSizeCategory = true
+        let handlebarSpacer = UIView()
+        let handlebarRow = UIStackView(arrangedSubviews: [handlebarIcon, handlebarTitle, handlebarSpacer, handlebarSwitch])
+        handlebarRow.spacing = 8
+        handlebarRow.alignment = .center
+        heroStack.addArrangedSubview(handlebarRow)
+        let handlebarHelp = UILabel()
+        handlebarHelp.text = CWL("按键说明：滚轮往上滚=上，往下滚=下；同方向一秒内连滚两下：往上=返回，往下=确认；超过一秒就是正常的上下。开着时滚轮不再调音量（会弹回原音量），关掉恢复。")
+        handlebarHelp.font = .preferredFont(forTextStyle: .footnote)
+        handlebarHelp.textColor = .secondaryLabel
+        handlebarHelp.numberOfLines = 0
+        handlebarHelp.adjustsFontForContentSizeCategory = true
+        heroStack.addArrangedSubview(handlebarHelp)
+
         let browserIcon = UIImageView(image: UIImage(systemName: "globe"))
         browserIcon.tintColor = .systemGreen; browserIcon.contentMode = .scaleAspectFit
         browserIcon.widthAnchor.constraint(equalToConstant: 22).isActive = true
@@ -2851,13 +2880,6 @@ extension ReceiverViewController {
                     .control(CWL("手机低电量提醒"), icon: ("battery.25", .systemOrange), phoneLowBatteryAlertSwitch),
                     .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
                     .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl)
-                ]),
-                // 车把按键（1.0.48）：用车把键控 CarPlay。只在 CarPlay 界面且 CarPlay 已启动时接管。
-                // 1.0.61：确认/返回改走双滚（按下那条路已证死）。
-                // 1.0.62：窗口 2 秒→1 秒、方向调换（双滚上=返回，双滚下=确认）；诊断行删掉
-                // （双滚已验证成功，诊断用不到了，用户要求删）。
-                SettingsSection(CWL("车把按键"), footer: CWL("滚轮往上滚=上，往下滚=下；同方向一秒内连滚两下：往上=返回，往下=确认；超过一秒就是正常的上下。走 CarPlay 旋钮，仪表上不用自己画焦点。开着时滚轮不再调音量（会弹回原音量），关掉恢复。"), [
-                    .control(CWL("车把按键控制 CarPlay"), icon: ("steeringwheel", .systemBlue), handlebarSwitch)
                 ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
