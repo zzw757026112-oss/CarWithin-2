@@ -67,6 +67,8 @@ final class HandlebarControl {
     private var previousTrackToken: Any?
     private var nextTrackToken: Any?
     private var togglePlayPauseToken: Any?
+    private var playToken: Any?
+    private var pauseToken: Any?
     /// 是否占住了“正在播放”位：切歌/播放暂停键（AVRCP）只会发给正在播放的 App，
     /// 没放音乐时没人占位、命令就没地方去，所以接管时 CarWithin 自己占位。
     private var didClaimNowPlaying = false
@@ -218,6 +220,12 @@ final class HandlebarControl {
         center.previousTrackCommand.isEnabled = true
         center.nextTrackCommand.isEnabled = true
         center.togglePlayPauseCommand.isEnabled = true
+        // 1.0.57：再把 play / pause 也注册上。之前只注册了 togglePlayPause，
+        // 但滚轮按下在没放音乐时发的可能是单独的 Play 命令（不是 Toggle），
+        // 那样 toggle 的 handler 永远收不到。Play 和 Pause 都走同一个按下
+        // 处理（确认/长按返回），跟 toggle 完全一样。
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
         previousTrackToken = center.previousTrackCommand.addTarget { [weak self] _ in
             self?.handlePreviousTrack() ?? .commandFailed
         }
@@ -225,6 +233,12 @@ final class HandlebarControl {
             self?.handleNextTrack() ?? .commandFailed
         }
         togglePlayPauseToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.handleTogglePlayPause() ?? .commandFailed
+        }
+        playToken = center.playCommand.addTarget { [weak self] _ in
+            self?.handleTogglePlayPause() ?? .commandFailed
+        }
+        pauseToken = center.pauseCommand.addTarget { [weak self] _ in
             self?.handleTogglePlayPause() ?? .commandFailed
         }
         // 1.0.52：每 2 秒主动查一次接管状态。只靠按键触发 claim 不够——
@@ -249,9 +263,13 @@ final class HandlebarControl {
         if let token = previousTrackToken { center.previousTrackCommand.removeTarget(token) }
         if let token = nextTrackToken { center.nextTrackCommand.removeTarget(token) }
         if let token = togglePlayPauseToken { center.togglePlayPauseCommand.removeTarget(token) }
+        if let token = playToken { center.playCommand.removeTarget(token) }
+        if let token = pauseToken { center.pauseCommand.removeTarget(token) }
         previousTrackToken = nil
         nextTrackToken = nil
         togglePlayPauseToken = nil
+        playToken = nil
+        pauseToken = nil
         playPauseWorkItem?.cancel()
         playPauseWorkItem = nil
     }
