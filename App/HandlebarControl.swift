@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）。
 ///
 /// 映射（用户 2026-12-03 定，1.0.55 修、1.0.56 撤双击后）：
 ///   滚轮往上滚 = 上，滚轮往下滚 = 下，
@@ -68,6 +68,18 @@ final class HandlebarControl {
     /// 上次滚轮滚动（音量变化）的时间——对照项：它会变、按下不变，
     /// 就说明按下真的没发到 App（而不是诊断页没刷新）。
     private(set) var lastVolumeScrollAt: Date?
+    /// 上次占住正在播放位的时间（1.0.59，持久记录：离开 CarPlay 会放掉占位，
+    /// 但这个时间留着，能证明占位在 CarPlay 里到底有没有建立过）。
+    private(set) var lastClaimAt: Date?
+    /// 占住时无声在不在播（1.0.59）：占位建立那一刻无声播没播起来。
+    private(set) var lastClaimSilentWasPlaying = false
+    /// 上次占住正在播放位诊断。
+    var diagnosticLastClaim: String {
+        guard let at = lastClaimAt else { return "从未占住" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return "\(f.string(from: at))（无声\(lastClaimSilentWasPlaying ? "在播" : "没播"))"
+    }
     /// 正在播放位诊断：占住没、无声在播没。
     var diagnosticNowPlaying: String {
         guard didClaimNowPlaying else { return "未占住" }
@@ -151,6 +163,10 @@ final class HandlebarControl {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
         ]
         didClaimNowPlaying = true
+        // 诊断（1.0.59）：记下这次占位的时间与无声播没播起来（持久记录，
+        // 离开 CarPlay 放掉占位后还能看）。
+        lastClaimAt = Date()
+        lastClaimSilentWasPlaying = silentPlayer?.isPlaying == true
     }
 
     /// 把“正在播放”位还回去（退出接管时调）。
