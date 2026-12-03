@@ -4513,6 +4513,13 @@ final class ThanksViewController: UIViewController {
     private var neverRemind = false
     private let checkButton = UIButton(type: .system)
     private let doneButton = UIButton(type: .system)
+    private var bulletScrollView: UIScrollView?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // 弹出来时闪一下滚动条，提示条目区可以上下滑。
+        bulletScrollView?.flashScrollIndicators()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -4561,19 +4568,22 @@ final class ThanksViewController: UIViewController {
         introLabel.textAlignment = .center
         introLabel.numberOfLines = 0
 
-        let bullets = [
-            CWL("自动启动：车机蓝牙就绪后自动启动 CarPlay 与九号投屏"),
-            CWL("自动重开：自动启动 5 秒后重开一次，解决首次会话仪表不显示"),
-            CWL("iOS 16 适配：三处补丁，iOS 16.4.1 上正常使用"),
-            CWL("九号配对：配对后官方九号 App 仍可同时连接，不会互斥"),
-            CWL("镜像投屏：整块 iPhone 屏幕投到仪表，任何 App、视频、导航都能显示")
+        let bullets: [(String, Bool)] = [
+            (CWL("自动启动：车机蓝牙就绪后自动启动 CarPlay 与九号投屏"), false),
+            (CWL("自动重开：自动启动 5 秒后重开一次，解决首次会话仪表不显示"), false),
+            (CWL("iOS 16 适配：三处补丁，iOS 16.4.1 上正常使用"), false),
+            (CWL("九号配对：配对后官方九号 App 仍可同时连接，不会互斥"), false),
+            (CWL("镜像投屏：整块 iPhone 屏幕投到仪表，任何 App、视频、导航都能显示"), false),
+            (CWL("车把按键：滚轮控制 CarPlay，双滚确认/返回，摇一摇切音量"), true),
+            (CWL("超速/低电量提醒：超速和手机低电量时仪表弹窗提醒"), true),
+            (CWL("锁屏重连：锁屏回来自动恢复镜像，不用重新开"), true)
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()
         bulletStack.axis = .vertical
         bulletStack.spacing = 8
         bulletStack.alignment = .fill
-        for text in bullets {
+        for (text, isNew) in bullets {
             let row = UIStackView()
             row.axis = .horizontal
             row.spacing = 8
@@ -4584,14 +4594,41 @@ final class ThanksViewController: UIViewController {
             dot.font = .systemFont(ofSize: 17, weight: .bold)
             dot.setContentHuggingPriority(.required, for: .horizontal)
             let body = UILabel()
-            body.text = text
-            body.textColor = .label
-            body.font = .preferredFont(forTextStyle: .subheadline)
+            if isNew {
+                let base = NSMutableAttributedString(string: text, attributes: [
+                    .font: UIFont.preferredFont(forTextStyle: .subheadline),
+                    .foregroundColor: UIColor.label
+                ])
+                base.append(NSAttributedString(string: " 新", attributes: [
+                    .font: UIFont.systemFont(ofSize: 12, weight: .bold),
+                    .foregroundColor: UIColor.systemBlue
+                ]))
+                body.attributedText = base
+            } else {
+                body.text = text
+                body.textColor = .label
+                body.font = .preferredFont(forTextStyle: .subheadline)
+            }
             body.numberOfLines = 0
             row.addArrangedSubview(dot)
             row.addArrangedSubview(body)
             bulletStack.addArrangedSubview(row)
         }
+        // 条目区固定高度、超出可上下滚动：卡片尺寸不随条目增多而变大，右侧有滚动条。
+        let bulletScroll = UIScrollView()
+        bulletScroll.translatesAutoresizingMaskIntoConstraints = false
+        bulletScroll.showsVerticalScrollIndicator = true
+        bulletScrollView = bulletScroll
+        bulletScroll.addSubview(bulletStack)
+        bulletStack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bulletStack.topAnchor.constraint(equalTo: bulletScroll.contentLayoutGuide.topAnchor),
+            bulletStack.bottomAnchor.constraint(equalTo: bulletScroll.contentLayoutGuide.bottomAnchor),
+            bulletStack.leadingAnchor.constraint(equalTo: bulletScroll.contentLayoutGuide.leadingAnchor),
+            bulletStack.trailingAnchor.constraint(equalTo: bulletScroll.contentLayoutGuide.trailingAnchor),
+            bulletStack.widthAnchor.constraint(equalTo: bulletScroll.frameLayoutGuide.widthAnchor),
+            bulletScroll.heightAnchor.constraint(equalToConstant: 190)
+        ])
 
         checkButton.setImage(UIImage(systemName: "square"), for: .normal)
         checkButton.setTitle(CWL("不再提醒"), for: .normal)
@@ -4622,13 +4659,13 @@ final class ThanksViewController: UIViewController {
         doneButton.layer.cornerCurve = .continuous
         doneButton.addTarget(self, action: #selector(dismissPopup), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [icon, titleLabel, thanksLabel, introLabel, bulletStack, checkRow, doneButton])
+        let stack = UIStackView(arrangedSubviews: [icon, titleLabel, thanksLabel, introLabel, bulletScroll, checkRow, doneButton])
         stack.axis = .vertical
         stack.spacing = 14
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
-        for subview in [thanksLabel, introLabel, bulletStack, checkRow, doneButton] {
+        for subview in [thanksLabel, introLabel, bulletScroll, checkRow, doneButton] {
             subview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
