@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位）。
 ///
 /// 映射（用户 2026-12-03 定）：
 ///   音量加 = 上，音量减 = 下，上一曲 = 左，下一曲 = 右，
@@ -57,16 +57,42 @@ final class HandlebarControl {
     private var previousTrackToken: Any?
     private var nextTrackToken: Any?
     private var togglePlayPauseToken: Any?
+    /// 是否占住了“正在播放”位：切歌/播放暂停键（AVRCP）只会发给正在播放的 App，
+    /// 没放音乐时没人占位、命令就没地方去，所以接管时 CarWithin 自己占位。
+    private var didClaimNowPlaying = false
 
     /// 当前是否该接管（开关开着且在 CarPlay 界面且 CarPlay 已连接）。
-    /// 刚变成“该接管”那一刻记下目标音量（在尽头则挪到 0.5）。
+    /// 刚变成“该接管”那一刻记下目标音量（在尽头则挪到 0.5）并占住“正在播放”位；
+    /// 刚变成“不接管”那一刻把“正在播放”位还回去。
     private func isHandlingNow() -> Bool {
         let handling = isEnabled && shouldHandle()
         if handling && !wasHandling {
             noteHandlingBegan()
+            claimNowPlaying()
+        } else if !handling && wasHandling {
+            releaseNowPlaying()
         }
         wasHandling = handling
         return handling
+    }
+
+    /// 占住“正在播放”位：切歌/播放暂停键的蓝牙命令（AVRCP）只发给正在播放的 App。
+    /// 没放音乐时没人占位，命令直接丢了、CarWithin 根本收不到——所以接管开始时
+    /// CarWithin 自己把 nowPlayingInfo 置上，让系统把命令发给它。
+    /// 注意：这会暂时顶掉音乐 App 的锁屏正在播放显示，退出接管时还回去。
+    private func claimNowPlaying() {
+        guard !didClaimNowPlaying else { return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: "CarWithin",
+        ]
+        didClaimNowPlaying = true
+    }
+
+    /// 把“正在播放”位还回去（退出接管时调）。
+    private func releaseNowPlaying() {
+        guard didClaimNowPlaying else { return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        didClaimNowPlaying = false
     }
 
     init() {
@@ -105,6 +131,7 @@ final class HandlebarControl {
     func stop() {
         volumeObservation?.invalidate()
         volumeObservation = nil
+        releaseNowPlaying()
         let center = MPRemoteCommandCenter.shared()
         if let token = previousTrackToken { center.previousTrackCommand.removeTarget(token) }
         if let token = nextTrackToken { center.nextTrackCommand.removeTarget(token) }
@@ -140,18 +167,21 @@ final class HandlebarControl {
         lastVolume = newVolume
         guard isHandlingNow() else { return }
         guard abs(newVolume - oldVolume) > 0.001 else { return }
+        // 1.0.51 修：上下对调。实车测 1.0.50 音量加是下、音量减是上，
+        // 说明 knobPrevious/knobNext 在实车上的方向跟我以为的反了。
         if newVolume > oldVolume {
-            onControl(.knobPrevious) // 音量加 = 上 = 上一项
+            onControl(.knobNext) // 音量加 = 上
         } else {
-            onControl(.knobNext) // 音量减 = 下 = 下一项
+            onControl(.knobPrevious) // 音量减 = 下
         }
-        snapVolumeBack()
-    }
-
-    /// 把音量弹回目标值（导航不改音量）。弹回那次 KVO 用 snappingVolume 标记忽略。
-    private func snapVolumeBack() {
-        guard abs(lastVolume - targetVolume) > 0.001 else { return }
-        setSystemVolume(targetVolume)
+        // 1.0.51 修：别每按一次都弹回音量（那是 1.0.50 延迟的主因：每按一次就
+        // 走一遍 MPVolumeView 滑杆、触发一次多余 KVO）。
+        // 改成只在快到尽头（>0.9 或 <0.1）时才弹回 0.5，平时让音量随按键漂，
+        // 方向只看增减。这样大多数按键都不用等弹回，快得多。
+        if newVolume > 0.9 || newVolume < 0.1 {
+            setSystemVolume(0.5)
+            lastVolume = 0.5
+        }
     }
 
     private func setSystemVolume(_ value: Float) {
@@ -174,13 +204,15 @@ final class HandlebarControl {
 
     private func handlePreviousTrack() -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
-        onControl(.knobPrevious) // 上一曲 = 左 = 上一项
+        // 1.0.51 修：跟音量键同理对调。实车测 knobPrevious 是下、knobNext 是上，
+        // 所以上一曲（左）走 knobNext、下一曲（右）走 knobPrevious。
+        onControl(.knobNext) // 上一曲 = 左
         return .success
     }
 
     private func handleNextTrack() -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
-        onControl(.knobNext) // 下一曲 = 右 = 下一项
+        onControl(.knobPrevious) // 下一曲 = 右
         return .success
     }
 
