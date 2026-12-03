@@ -674,7 +674,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         handlebarRow.alignment = .center
         heroStack.addArrangedSubview(handlebarRow)
         let handlebarHelp = UILabel()
-        handlebarHelp.text = CWL("按键说明：滚轮往上滚=上，往下滚=下；同方向一秒内连滚两下：往上=返回，往下=确认；超过一秒就是正常的上下。开着时滚轮不再调音量（会弹回原音量），关掉恢复。")
+        handlebarHelp.text = CWL("按键说明：滚轮往上滚=上，往下滚=下；同方向一秒内连滚两下：往上=返回，往下=确认；超过一秒就是正常的上下。快速摇一下（往上滚再往下滚，或往下滚再往上滚）切到音量模式，滚轮就调音量了，3 秒不动自动切回导航。开着时滚轮不再调音量（会弹回原音量），关掉恢复。")
         handlebarHelp.font = .preferredFont(forTextStyle: .footnote)
         handlebarHelp.textColor = .secondaryLabel
         handlebarHelp.numberOfLines = 0

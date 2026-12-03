@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）；1.0.60 把其余可能发来的命令也注册上（快进/快退/跳过/停止），1.0.59 实车证明占位没问题但按下还是从未收到，命令可能不是 toggle/play/pause 而是另一种；1.0.60 实车+备忘录测试证明 MPRemoteCommandCenter 这条路死了（全部命令注册了还是从未收到）、按下也不是 HID 键盘按键（备忘录里打不出字），所以 1.0.61 改走双滚：同方向两下、间隔 ≤2 秒 = 确认/返回（用户 2026-12-03 16:03 定的规则），走能用的音量通道，不再等按下命令；1.0.62 窗口 2 秒→1 秒（用户说 2 秒容易误触）、方向调换（双滚上=返回，双滚下=确认，用户要求更符合逻辑），双滚方案实车验证成功；诊断行在 1.0.62 里删掉（双滚已验证成功，诊断用不到了，用户要求删）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）；1.0.60 把其余可能发来的命令也注册上（快进/快退/跳过/停止），1.0.59 实车证明占位没问题但按下还是从未收到，命令可能不是 toggle/play/pause 而是另一种；1.0.60 实车+备忘录测试证明 MPRemoteCommandCenter 这条路死了（全部命令注册了还是从未收到）、按下也不是 HID 键盘按键（备忘录里打不出字），所以 1.0.61 改走双滚：同方向两下、间隔 ≤2 秒 = 确认/返回（用户 2026-12-03 16:03 定的规则），走能用的音量通道，不再等按下命令；1.0.62 窗口 2 秒→1 秒（用户说 2 秒容易误触）、方向调换（双滚上=返回，双滚下=确认，用户要求更符合逻辑），双滚方案实车验证成功；诊断行在 1.0.62 里删掉（双滚已验证成功，诊断用不到了，用户要求删）；1.0.63 加摇一摇切音量模式（用户 2026-12-03 16:43 要求）：导航模式下 0.5 秒内反方向滚一下 = 摇一摇，切到音量模式（滚轮调音量、不导航），3 秒不动自动回导航。
 ///
 /// 映射（用户 2026-12-03 定，1.0.55 修、1.0.56 撤双击后）：
 ///   滚轮往上滚 = 上，滚轮往下滚 = 下，
@@ -65,6 +65,11 @@ final class HandlebarControl {
     /// 同方向两下、间隔 ≤1 秒 = 双滚；间隔 >1 秒或换方向 = 正常上下。
     private var lastScrollAt: Date?
     private var lastScrollDirection = 0
+    /// 音量模式（1.0.63）：摇一摇切进来后，滚轮改调音量、不导航；3 秒不动自动回导航。
+    /// 默认导航模式（false）。只在接管中才有意义。
+    private var isVolumeMode = false
+    /// 音量模式自动退出的倒计时（3 秒）。每滚一下重排一次；到点回导航模式。
+    private var volumeModeExitWorkItem: DispatchWorkItem?
     /// 上一次判定时是否在接管：刚变成“该接管”那一刻记下目标音量。
     private var wasHandling = false
     /// 闭包版 addTarget(handler:) 返回的 token，stop 时用它注销。
@@ -97,6 +102,8 @@ final class HandlebarControl {
             claimNowPlaying()
         } else if !handling && wasHandling {
             releaseNowPlaying()
+            // 接管结束：音量模式别留着，下次接管从导航模式重新开始。
+            exitVolumeMode()
         }
         wasHandling = handling
         return handling
@@ -316,10 +323,14 @@ final class HandlebarControl {
         stopToken = nil
         playPauseWorkItem?.cancel()
         playPauseWorkItem = nil
+        // 音量模式别留着（1.0.63）：停掉后下次从导航模式重新开始。
+        exitVolumeMode()
     }
 
     /// 接管开始时调：记下当前音量当目标值（在尽头则挪到 0.5，保证上下都有余量）。
     func noteHandlingBegan() {
+        // 新会话从导航模式开始（1.0.63）：上次的音量模式不带过来。
+        exitVolumeMode()
         let current = AVAudioSession.sharedInstance().outputVolume
         targetVolume = current
         lastVolume = current
@@ -332,6 +343,34 @@ final class HandlebarControl {
 
     // MARK: - 音量键（上/下）
 
+    /// 进音量模式（1.0.63）：清掉导航判定状态，重排 3 秒自动退出。
+    private func enterVolumeMode() {
+        isVolumeMode = true
+        lastScrollAt = nil
+        lastScrollDirection = 0
+        scheduleVolumeModeExit()
+    }
+
+    /// 出音量模式（回到导航）：取消倒计时，清掉导航判定状态。
+    /// 幂等：已经是导航模式时调也没事。
+    private func exitVolumeMode() {
+        isVolumeMode = false
+        volumeModeExitWorkItem?.cancel()
+        volumeModeExitWorkItem = nil
+        lastScrollAt = nil
+        lastScrollDirection = 0
+    }
+
+    /// 重排音量模式 3 秒自动退出（每滚一下调一次，3 秒不动才回导航）。
+    private func scheduleVolumeModeExit() {
+        volumeModeExitWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.exitVolumeMode()
+        }
+        volumeModeExitWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: workItem)
+    }
+
     private func handleVolumeChange(_ newVolume: Float) {
         if snappingVolume {
             snappingVolume = false
@@ -340,8 +379,36 @@ final class HandlebarControl {
         }
         let oldVolume = lastVolume
         lastVolume = newVolume
-        guard isHandlingNow() else { return }
+        guard isHandlingNow() else {
+            // 不接管时（没在 CarPlay 界面、没启动、开关关了）：音量模式别留着，
+            // 下次接管从导航模式重新开始。
+            if isVolumeMode { exitVolumeMode() }
+            return
+        }
         guard abs(newVolume - oldVolume) > 0.001 else { return }
+        // 1.0.63：音量模式——摇一摇切进来后，滚轮只调音量、不导航。
+        // 每滚一下把 3 秒自动退出重排一次；3 秒不动自动回导航模式。
+        if isVolumeMode {
+            scheduleVolumeModeExit()
+            // 音量是真的在变，别弹回（导航模式才弹回）；也不发导航、不记双滚状态。
+            return
+        }
+        let dir = newVolume > oldVolume ? 1 : -1
+        let now = Date()
+        // 1.0.63：摇一摇——导航模式下，0.5 秒内反方向滚一下 = 摇一摇，切到音量模式。
+        // 上一下已经发了导航（立即发、不等），这里补一个反方向把它抵消，焦点回到原位，
+        // 再切音量模式。0.5 秒窗口比双滚的 1 秒更紧，正常导航滚过头再滚回来一般没这么快，
+        // 不容易误触发。双滚后 lastScrollAt 已清，不会把确认/返回当成摇一摇。
+        if let lastAt = lastScrollAt, dir != lastScrollDirection, now.timeIntervalSince(lastAt) <= 0.5 {
+            // 抵消上一下的导航：上一下往上（knobPrevious）就补一下往下，反之亦然。
+            if lastScrollDirection == 1 {
+                onControl(.knobNext)
+            } else {
+                onControl(.knobPrevious)
+            }
+            enterVolumeMode()
+            return
+        }
         // 1.0.56：双击撤掉（滚轮没法双击，1.0.55 错了）。恢复单击立即发上/下，
         // 不等双击窗口，延迟也没了。
         // 上下方向按用户要求调换回来：滚轮往上滚 = knobPrevious（上），
@@ -357,8 +424,8 @@ final class HandlebarControl {
         // 依赖焦点，不用补）。第一滚照常立即发上下，不等、不卡顿；双滚只在
         // 第二滚到达时判定。代价：想连上/下移多格，每两滚之间须隔 1 秒以上，
         // 否则第二滚会被当成确认/返回。
-        let dir = newVolume > oldVolume ? 1 : -1
-        let now = Date()
+        // 1.0.63：摇一摇（0.5 秒内反方向）会先被上面拦走切音量模式，到这里的
+        // 换方向一定是超过 0.5 秒的慢换向，按正常上下处理。
         if let lastAt = lastScrollAt, dir == lastScrollDirection, now.timeIntervalSince(lastAt) <= 1.0 {
             // 双滚。
             lastScrollAt = nil
