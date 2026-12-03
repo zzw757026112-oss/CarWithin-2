@@ -45,6 +45,18 @@ final class MirrorCastController: NSObject {
     override init() {
         super.init()
         startObservingBroadcastState()
+        // 1.0.43：回前台时把心跳基线刷成现在。App 在后台被挂起时收不到心跳，
+        // lastHeartbeatAt 停在切后台那一刻；一回前台看门狗立刻看到“超过 6 秒没心跳”
+        // 就误判扩展死了，把 isMirroring 打回 false，三角变回 ▶。
+        // 回前台就给扩展 6 秒宽限发下一次心跳；扩展真死了，6 秒后看门狗照样能发现。
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(noteForeground),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
+    }
+
+    /// 回前台：心跳基线刷成现在，防看门狗拿切后台前的旧时间戳误判扩展已死。
+    @objc private func noteForeground() {
+        lastHeartbeatAt = Date()
     }
 
     /// 订阅扩展的开播/停播 Darwin 通知（扩展是独立进程，靠 Darwin 通知跨进程报状态）。
