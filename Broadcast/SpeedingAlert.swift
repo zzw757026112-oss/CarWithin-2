@@ -153,24 +153,23 @@ enum AlertRelay {
     }
 }
 
-/// 镜像侧超速状态机（1.0.33）：与 PhoneBatteryWatcher 同款一次性规则。
-/// 主 App 发 show 通知时弹一次（红弹窗 + 震一下，5 秒后自己消失）；
-/// 超速期间不反复弹；主 App 发 clear 通知（车速回落）才重新武装。
+/// 镜像侧超速状态机（1.0.33，1.0.38 改）：不自动消失，与主 App 同款。
+/// 主 App 发 show 通知时弹一次（红弹窗 + 震一下），超速期间一直亮着不消失；
+/// 主 App 发 clear 通知（车速回落）才隐藏并重新武装。低电量弹窗仍 5 秒自动消失。
 /// 只在镜像投屏进行中才被调用（ScreenScaler 的帧路径）。
 final class SpeedingWatcher {
-    static let displaySeconds: TimeInterval = 5
-
     private var armed = true
-    private var shownUntil: Date?
+    /// 弹窗开始显示的时刻（入场动效用）；nil 表示没在显示。
+    private var shownSince: Date?
     private var cachedImage: CGImage?
 
     /// 本帧要叠加的超速弹窗，或 nil。只在帧路径上调用（与 PhoneBatteryWatcher.dialogIfNeeded 同款）。
     func dialogIfNeeded(now: Date = Date()) -> CGImage? {
         // 新触发：只在已武装且当前没在显示时弹。
         if let show = AlertRelay.takeSpeedingShow() {
-            if armed, shownUntil == nil {
+            if armed, shownSince == nil {
                 armed = false
-                shownUntil = now.addingTimeInterval(Self.displaySeconds)
+                shownSince = now
                 cachedImage = SpeedingDialog.render(speedKph: show.kph, limitKph: show.limit)
                 AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
             }
@@ -178,26 +177,15 @@ final class SpeedingWatcher {
         // 车速回落：重新武装；正在显示的弹窗也随即隐藏（主 App 侧同款行为）。
         if AlertRelay.takeSpeedingClear() {
             armed = true
-            if shownUntil != nil {
-                shownUntil = nil
-                cachedImage = nil
-            }
-        }
-        guard let until = shownUntil else { return nil }
-        if now >= until {
-            shownUntil = nil
+            shownSince = nil
             cachedImage = nil
-            return nil
         }
         return cachedImage
     }
 
     /// 弹窗已显示了多少秒（入场动效用），没在显示返回 nil。
-    /// shownUntil 是到期时刻，displaySeconds 是 5 秒，所以已显示 = 5 - 剩余。
     func shownElapsed(now: Date = Date()) -> TimeInterval? {
-        guard let until = shownUntil else { return nil }
-        let remaining = until.timeIntervalSince(now)
-        guard remaining > 0 else { return nil }
-        return Self.displaySeconds - remaining
+        guard let since = shownSince else { return nil }
+        return now.timeIntervalSince(since)
     }
 }

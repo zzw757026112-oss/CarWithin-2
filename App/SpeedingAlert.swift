@@ -103,32 +103,21 @@ enum SpeedingDialog {
     }
 }
 
-/// 超速状态机：与 PhoneBatteryMonitor 同款一次性规则。
-/// 车速首次超过限速时触发一次（弹窗 + 震一下，5 秒后自己消失）；超速期间不反复弹；
-/// 车速回落到限速以下才重新武装，下次超速再弹。开关关掉时不触发。
+/// 超速状态机：与 PhoneBatteryMonitor 不同——不自动消失。
+/// 车速首次超过限速时触发一次（弹窗 + 震一下），超速期间一直亮着；不反复弹；
+/// 车速回落到限速以下才隐藏并重新武装，下次超速再弹。开关关掉时不触发。
 /// 触发与清除同时经 AlertRelay 发 Darwin 通知给镜像扩展。
+/// 超速提醒（用户 2026-12-03 定）：不自动消失。超速就一直亮着，车速降回限速以下才消失。
+/// 低电量弹窗仍 5 秒自动消失（那边的 Timer 在主线程、正常工作，别动）。
 final class SpeedingMonitor {
-    static let displaySeconds: TimeInterval = 5
-
     /// 要显示的车速（km/h），或 nil 表示隐藏弹窗。
     var onChange: ((Int?) -> Void)?
 
     private var armed = true
     private var showing = false
-    /// 5 秒到期时刻（Date 驱动，不依赖 Timer；轮询每 0.5 秒调一次 updateSpeed，
-    /// 到期在下次轮询时隐藏，误差 < 0.5 秒。修 1.0.36 的 bug：Timer 在 BLE 回调里
-    /// 建在非主 RunLoop 上不触发，超速弹窗只在车速回落时才消失）。
-    private var hideAt: Date?
 
     /// 喂入最新车速（km/h），每 0.5 秒轮询一次。nil 表示本次没读到车速，不做状态变化。
     func updateSpeed(_ kph: Double?) {
-        // 5 秒到期检查（放最前面：即使本次没读到车速也照常隐藏）。
-        if showing, let hideAt, Date() >= hideAt {
-            showing = false
-            self.hideAt = nil
-            onChange?(nil)
-            // 超时隐藏不发 clear（扩展侧自己也有 5 秒计时）；重新武装只发生在车速回落时。
-        }
         guard AlertSettings.speedingEnabled else { return }
         guard let kph else { return }
         let limit = Double(AlertSettings.speedLimitKph)
@@ -139,13 +128,12 @@ final class SpeedingMonitor {
                 let speed = Int(kph)
                 onChange?(speed)
                 AlertRelay.postSpeedingShow(kph: speed, limitKph: Int(limit))
-                hideAt = Date().addingTimeInterval(Self.displaySeconds)
             }
-            // 已在显示：不重弹、不重置计时；已警告过且仍超速：保持安静。
+            // 已在显示：保持亮着，不重弹；已警告过且仍超速：保持安静。
         } else {
+            // 车速回落到限速以下：隐藏弹窗并重新武装，下次超速再弹。
             armed = true
             if showing {
-                hideAt = nil
                 showing = false
                 onChange?(nil)
                 AlertRelay.postSpeedingClear()
@@ -155,7 +143,6 @@ final class SpeedingMonitor {
 
     /// 投屏会话开始时重置：一次新鲜警告的机会（与电量提醒的 beginCasting 同款）。
     func beginCasting() {
-        hideAt = nil
         if showing {
             showing = false
             onChange?(nil)
