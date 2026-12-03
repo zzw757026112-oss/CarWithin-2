@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令）。
 ///
 /// 映射（用户 2026-12-03 定）：
 ///   音量加 = 上，音量减 = 下，上一曲 = 左，下一曲 = 右，
@@ -86,11 +86,19 @@ final class HandlebarControl {
     /// 1.0.52 修：只置标题不够，系统不认。必须把播放速率置成 1.0（告诉系统
     /// “正在播”）、给个时长/进度，并且把音频会话激活，否则系统还是不把
     /// AVRCP 命令发过来（1.0.51 实车测：占位了但左右/确认/返回还是没反应）。
+    /// 1.0.53 修：1.0.52 还是不行。光置 nowPlayingInfo + 激活会话不够——
+    /// 系统要看到 App 真的在出声才认“正在播放”。所以接管时再播一段无声音频
+    /// （1 秒静音循环），让系统认定 CarWithin 正在播放，AVRCP 命令才会发过来。
+    /// 同时把会话 category 置成 .playback（可混音，不抢音乐 App 的声道），
+    /// 并显式把三个命令的 isEnabled 置 true。
     /// 注意：这会暂时顶掉音乐 App 的锁屏正在播放显示，退出接管时还回去。
     private func claimNowPlaying() {
         guard !didClaimNowPlaying else { return }
-        // 音频会话激活（不改 category，别动 CarPlay 的音频配置），否则占位无效。
-        try? AVAudioSession.sharedInstance().setActive(true)
+        let session = AVAudioSession.sharedInstance()
+        // category 置成 playback（可混音），否则系统不把本 App 当播放方。
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
+        startSilentAudio()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: "CarWithin",
             MPNowPlayingInfoPropertyPlaybackRate: 1.0,
@@ -103,8 +111,44 @@ final class HandlebarControl {
     /// 把“正在播放”位还回去（退出接管时调）。
     private func releaseNowPlaying() {
         guard didClaimNowPlaying else { return }
+        stopSilentAudio()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         didClaimNowPlaying = false
+    }
+
+    // MARK: - 无声音频（让系统认定本 App 正在播放，AVRCP 命令才会发过来）
+
+    private var silentEngine: AVAudioEngine?
+    private var silentPlayer: AVAudioPlayerNode?
+
+    /// 播 1 秒静音循环（无声，只为占住“正在播放”）。
+    private func startSilentAudio() {
+        guard silentEngine == nil else { return }
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: nil)
+        let format = engine.mainMixerNode.outputFormat(forBus: 0)
+        let frameCount = AVAudioFrameCount(format.sampleRate) // 1 秒
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return }
+        buffer.frameLength = frameCount // 全零 = 静音
+        player.scheduleBuffer(buffer, at: nil, options: .loops)
+        do {
+            try engine.start()
+            player.play()
+            silentEngine = engine
+            silentPlayer = player
+        } catch {
+            silentEngine = nil
+            silentPlayer = nil
+        }
+    }
+
+    private func stopSilentAudio() {
+        silentPlayer?.stop()
+        silentEngine?.stop()
+        silentPlayer = nil
+        silentEngine = nil
     }
 
     init() {
@@ -128,6 +172,10 @@ final class HandlebarControl {
         // 都是同一处（HandlebarControl.start() → addTarget:action:usingExtendedStatus:），
         // 带 event 参数的签名也没救。闭包版不走 selector，不会再崩。
         let center = MPRemoteCommandCenter.shared()
+        // 1.0.53：显式把三个命令置 enabled（缺省虽是 true，但显式置上更稳）。
+        center.previousTrackCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
         previousTrackToken = center.previousTrackCommand.addTarget { [weak self] _ in
             self?.handlePreviousTrack() ?? .commandFailed
         }
