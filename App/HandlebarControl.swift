@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态）。
 ///
 /// 映射（用户 2026-12-03 定）：
 ///   音量加 = 上，音量减 = 下，上一曲 = 左，下一曲 = 右，
@@ -60,6 +60,10 @@ final class HandlebarControl {
     /// 是否占住了“正在播放”位：切歌/播放暂停键（AVRCP）只会发给正在播放的 App，
     /// 没放音乐时没人占位、命令就没地方去，所以接管时 CarWithin 自己占位。
     private var didClaimNowPlaying = false
+    /// 定时检查接管状态：claim 不能只靠按键触发——用户可能先按切歌键（那时
+    /// 命令还没发过来，isHandlingNow 根本不会被调到），所以每 2 秒主动查一次，
+    /// CarPlay 一跑起来且开关开着就占住正在播放位。
+    private var stateTimer: Timer?
 
     /// 当前是否该接管（开关开着且在 CarPlay 界面且 CarPlay 已连接）。
     /// 刚变成“该接管”那一刻记下目标音量（在尽头则挪到 0.5）并占住“正在播放”位；
@@ -79,11 +83,19 @@ final class HandlebarControl {
     /// 占住“正在播放”位：切歌/播放暂停键的蓝牙命令（AVRCP）只发给正在播放的 App。
     /// 没放音乐时没人占位，命令直接丢了、CarWithin 根本收不到——所以接管开始时
     /// CarWithin 自己把 nowPlayingInfo 置上，让系统把命令发给它。
+    /// 1.0.52 修：只置标题不够，系统不认。必须把播放速率置成 1.0（告诉系统
+    /// “正在播”）、给个时长/进度，并且把音频会话激活，否则系统还是不把
+    /// AVRCP 命令发过来（1.0.51 实车测：占位了但左右/确认/返回还是没反应）。
     /// 注意：这会暂时顶掉音乐 App 的锁屏正在播放显示，退出接管时还回去。
     private func claimNowPlaying() {
         guard !didClaimNowPlaying else { return }
+        // 音频会话激活（不改 category，别动 CarPlay 的音频配置），否则占位无效。
+        try? AVAudioSession.sharedInstance().setActive(true)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: "CarWithin",
+            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+            MPMediaItemPropertyPlaybackDuration: 3600.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
         ]
         didClaimNowPlaying = true
     }
@@ -125,12 +137,21 @@ final class HandlebarControl {
         togglePlayPauseToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
             self?.handleTogglePlayPause() ?? .commandFailed
         }
+        // 1.0.52：每 2 秒主动查一次接管状态。只靠按键触发 claim 不够——
+        // 用户先按切歌键时命令还没发过来，isHandlingNow 不会被调到，占位
+        // 永远等不到；定时查让 CarPlay 一跑起来就占位，不用先按音量键。
+        stateTimer?.invalidate()
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            _ = self?.isHandlingNow()
+        }
     }
 
     /// 停止监听（一般不用调，单例跟 App 同寿）。
     func stop() {
         volumeObservation?.invalidate()
         volumeObservation = nil
+        stateTimer?.invalidate()
+        stateTimer = nil
         releaseNowPlaying()
         let center = MPRemoteCommandCenter.shared()
         if let token = previousTrackToken { center.previousTrackCommand.removeTarget(token) }
