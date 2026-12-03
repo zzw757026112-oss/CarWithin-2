@@ -16,7 +16,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
     /// 开播心跳：每 2 秒发一次 Darwin 通知，主 App 靠它续“正在镜像投屏”；
     /// 扩展异常退出、心跳断了，主 App 超过 6 秒没收到就自己回“准备就绪”，
     /// 不再依赖停播通知一定送达（1.0.29）。
-    private var heartbeatTimer: Timer?
+    /// 1.0.44：心跳不再用 Timer 发——broadcastStarted 可能不在主线程，
+    /// Timer.scheduledTimer 会挂到一个不跑的 runloop 上，永远不发，
+    /// 主 App 看门狗 6 秒没心跳就误判停播，前台盯着 ■ 也会变回 ▶。
+    /// 改由 processSampleBuffer 的视频帧驱动（帧只在开播时才流）。
+    private var lastHeartbeatAt: Date?
 
     override init() {
         super.init()
@@ -38,12 +42,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.started" as CFString), nil, nil, true)
-        heartbeatTimer?.invalidate()
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { _ in
-            CFNotificationCenterPostNotification(
-                CFNotificationCenterGetDarwinNotifyCenter(),
-                CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.heartbeat" as CFString), nil, nil, true)
-        }
+        lastHeartbeatAt = Date()
         caster.start()
     }
 
@@ -57,8 +56,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastFinished() {
         log.info("mirror broadcast finished")
-        heartbeatTimer?.invalidate()
-        heartbeatTimer = nil
+        lastHeartbeatAt = nil
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.finished" as CFString), nil, nil, true)
@@ -70,6 +68,15 @@ final class SampleHandler: RPBroadcastSampleHandler {
         switch sampleBufferType {
         case .video:
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            // 心跳（1.0.44）：视频帧驱动，每 2 秒发一次。帧只在开播时才流，
+            // 所以这是最可靠的“扩展还活着在播”证明，不依赖 Timer 的 runloop。
+            let now = Date()
+            if lastHeartbeatAt == nil || now.timeIntervalSince(lastHeartbeatAt!) >= 2.0 {
+                lastHeartbeatAt = now
+                CFNotificationCenterPostNotification(
+                    CFNotificationCenterGetDarwinNotifyCenter(),
+                    CFNotificationName(rawValue: "com.hanlinzhou.carwithin.broadcast.heartbeat" as CFString), nil, nil, true)
+            }
             caster.submitFrame(pixelBuffer)
         case .audioApp, .audioMic:
             break // 仪表只收画面，音频丢弃
