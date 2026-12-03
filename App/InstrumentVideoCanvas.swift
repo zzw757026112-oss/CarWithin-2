@@ -125,7 +125,16 @@ final class InstrumentVideoCanvas {
                 let t = CGAffineTransform(translationX: -cx, y: -cy)
                     .concatenating(CGAffineTransform(scaleX: CGFloat(s), y: CGFloat(s)))
                     .concatenating(CGAffineTransform(translationX: cx, y: cy - CGFloat(dy)))
-                positioned = positioned.transformed(by: t).applyingAlpha(CGFloat(e))
+                positioned = positioned.transformed(by: t)
+                // 淡入：CIImage 没有 applyingAlpha（1.0.37-1.0.40 都死在这行），
+                // 用 CIColorMatrix 把 RGBA 四通道同乘 e（预乘图，四通道同乘才是正确的淡入）。
+                let a = CGFloat(e)
+                positioned = positioned.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: a, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: a, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: a, w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: a)
+                ])
             }
         }
         return positioned.composited(over: canvas).cropped(to: bounds)
