@@ -1,3 +1,4 @@
+import AudioToolbox
 import Foundation
 import UIKit
 
@@ -110,11 +111,17 @@ enum SpeedingDialog {
 /// 超速提醒（用户 2026-12-03 定）：不自动消失。超速就一直亮着，车速降回限速以下才消失。
 /// 低电量弹窗仍 5 秒自动消失（那边的 Timer 在主线程、正常工作，别动）。
 final class SpeedingMonitor {
+    /// 超速期间周期震动的间隔（秒）。首次震动由 NativeReceiver 首次显示时触发，
+    /// 之后每 5 秒震一次，直到车速回落（用户 2026-12-03 定：每次超速都振动）。
+    static let vibrateIntervalSeconds: TimeInterval = 5
+
     /// 要显示的车速（km/h），或 nil 表示隐藏弹窗。
     var onChange: ((Int?) -> Void)?
 
     private var armed = true
     private var showing = false
+    /// 上次震动的时刻（周期震动用）。
+    private var lastVibrateAt: Date?
 
     /// 喂入最新车速（km/h），每 0.5 秒轮询一次。nil 表示本次没读到车速，不做状态变化。
     func updateSpeed(_ kph: Double?) {
@@ -128,8 +135,20 @@ final class SpeedingMonitor {
                 let speed = Int(kph)
                 onChange?(speed)
                 AlertRelay.postSpeedingShow(kph: speed, limitKph: Int(limit))
+                // 首次震动由 NativeReceiver 首次显示时触发；这里只记时刻，5 秒后开始周期震动。
+                lastVibrateAt = Date()
+            } else if showing {
+                // 超速期间每 5 秒震一次，提醒仍在超速；不是每 0.5 秒轮询都震。
+                if let last = lastVibrateAt {
+                    if Date().timeIntervalSince(last) >= Self.vibrateIntervalSeconds {
+                        lastVibrateAt = Date()
+                        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+                    }
+                } else {
+                    lastVibrateAt = Date()
+                }
             }
-            // 已在显示：保持亮着，不重弹；已警告过且仍超速：保持安静。
+            // 已警告过且仍超速：保持亮着，不重弹。
         } else {
             // 车速回落到限速以下：隐藏弹窗并重新武装，下次超速再弹。
             armed = true
@@ -138,11 +157,13 @@ final class SpeedingMonitor {
                 onChange?(nil)
                 AlertRelay.postSpeedingClear()
             }
+            lastVibrateAt = nil
         }
     }
 
     /// 投屏会话开始时重置：一次新鲜警告的机会（与电量提醒的 beginCasting 同款）。
     func beginCasting() {
+        lastVibrateAt = nil
         if showing {
             showing = false
             onChange?(nil)

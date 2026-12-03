@@ -158,9 +158,14 @@ enum AlertRelay {
 /// 主 App 发 clear 通知（车速回落）才隐藏并重新武装。低电量弹窗仍 5 秒自动消失。
 /// 只在镜像投屏进行中才被调用（ScreenScaler 的帧路径）。
 final class SpeedingWatcher {
+    /// 超速期间周期震动的间隔（秒），与主 App 同款。
+    static let vibrateIntervalSeconds: TimeInterval = 5
+
     private var armed = true
     /// 弹窗开始显示的时刻（入场动效用）；nil 表示没在显示。
     private var shownSince: Date?
+    /// 上次震动的时刻（周期震动用）。
+    private var lastVibrateAt: Date?
     private var cachedImage: CGImage?
 
     /// 本帧要叠加的超速弹窗，或 nil。只在帧路径上调用（与 PhoneBatteryWatcher.dialogIfNeeded 同款）。
@@ -170,6 +175,7 @@ final class SpeedingWatcher {
             if armed, shownSince == nil {
                 armed = false
                 shownSince = now
+                lastVibrateAt = now
                 cachedImage = SpeedingDialog.render(speedKph: show.kph, limitKph: show.limit)
                 AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
             }
@@ -178,7 +184,19 @@ final class SpeedingWatcher {
         if AlertRelay.takeSpeedingClear() {
             armed = true
             shownSince = nil
+            lastVibrateAt = nil
             cachedImage = nil
+        }
+        // 超速期间每 5 秒震一次（与主 App 同款），提醒仍在超速。
+        if shownSince != nil {
+            if let last = lastVibrateAt {
+                if now.timeIntervalSince(last) >= Self.vibrateIntervalSeconds {
+                    lastVibrateAt = now
+                    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+                }
+            } else {
+                lastVibrateAt = now
+            }
         }
         return cachedImage
     }
