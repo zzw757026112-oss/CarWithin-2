@@ -2,26 +2,29 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击）。
 ///
-/// 映射（用户 2026-12-03 定）：
-///   音量加 = 上，音量减 = 下，上一曲 = 左，下一曲 = 右，
-///   播放暂停 = 确认，长按播放暂停（或双击）= 返回。
+/// 映射（用户 2026-12-03 定，1.0.55 修）：
+///   音量加（单击）= 上，音量减（单击）= 下，
+///   双击音量加 = 确认，双击音量减 = 返回。
+///   左右（上一曲/下一曲）用户 2026-12-03 说算了、不要了。
 ///
 /// 原理：方向统一发给 CarPlay 的旋钮 HID（`receiver.press`），iOS 自己移焦点，
 /// 不用猜 CarPlay 界面布局、不用自己画焦点、不用合成点击——旋钮就是
 /// 宝马 iDrive 那套，CarPlay 原生支持。
-///   上/左 = .knobPrevious（上一项），下/右 = .knobNext（下一项），
+///   上 = .knobPrevious（上一项），下 = .knobNext（下一项），
 ///   确认 = .select，返回 = .back。
 ///
 /// 输入来源：
 ///   音量加/减走 AVAudioSession.outputVolume 的 KVO（可靠，任何 App 播放都触发），
 ///   认出方向后把音量弹回目标值（这样导航不改音量）；目标值取开启时的音量，
 ///   若在 0 或 1 的尽头则先挪到 0.5，保证上下都有余量。
-///   上一曲/下一曲/播放暂停走 MPRemoteCommandCenter（尽力拦截；若音乐 App
-///   占着会话收不到，按钮就仍按原来那样控制音乐，音量键导航照常可用）。
-///   播放暂停的“长按”按双击判定：0.35 秒内来两下就是返回（车把键按住若重复发命令，
-///   也算两下）；单下则 0.35 秒后发确认。0.35 秒的确认延迟可接受。
+///   确认/返回改走音量键双击（1.0.55）：单击等 0.3 秒看第二下有没有来，
+///   两下同向就是确认/返回，只一下就是上/下。单击会有 0.3 秒延迟（要等双击窗口），
+///   这是双击判定必须付的代价。
+///   上一曲/下一曲/播放暂停仍走 MPRemoteCommandCenter（尽力拦截；1.0.50–1.0.54
+///   四轮实车测都没效果，CarPlayAudio 会重置音频会话、占位抢不过它，所以
+///   确认/返回不再指望这条路，只留着当备用）。
 final class HandlebarControl {
     /// 设置开关（UserDefaults key），默认关。
     static let enabledKey = "carwithin.handlebar.enabled"
@@ -51,6 +54,11 @@ final class HandlebarControl {
     /// 播放暂停的双击/长按判定：第一下先等 0.35 秒，第二下到了就是返回，没到就是确认。
     private var playPauseWorkItem: DispatchWorkItem?
     private var playPausePending = false
+    /// 音量键双击判定（1.0.55）：单击先等 0.3 秒看第二下有没有来，两下同向
+    /// 就是确认/返回，只一下就是上/下。单击因此有 0.3 秒延迟。
+    private var volumeTapWorkItem: DispatchWorkItem?
+    private var volumeTapPendingIsUp: Bool?
+    private var lastVolumeTapTime: TimeInterval = 0
     /// 上一次判定时是否在接管：刚变成“该接管”那一刻记下目标音量。
     private var wasHandling = false
     /// 闭包版 addTarget(handler:) 返回的 token，stop 时用它注销。
@@ -214,6 +222,9 @@ final class HandlebarControl {
         togglePlayPauseToken = nil
         playPauseWorkItem?.cancel()
         playPauseWorkItem = nil
+        volumeTapWorkItem?.cancel()
+        volumeTapWorkItem = nil
+        volumeTapPendingIsUp = nil
     }
 
     /// 接管开始时调：记下当前音量当目标值（在尽头则挪到 0.5，保证上下都有余量）。
@@ -240,13 +251,6 @@ final class HandlebarControl {
         lastVolume = newVolume
         guard isHandlingNow() else { return }
         guard abs(newVolume - oldVolume) > 0.001 else { return }
-        // 1.0.51 修：上下对调。实车测 1.0.50 音量加是下、音量减是上，
-        // 说明 knobPrevious/knobNext 在实车上的方向跟我以为的反了。
-        if newVolume > oldVolume {
-            onControl(.knobNext) // 音量加 = 上
-        } else {
-            onControl(.knobPrevious) // 音量减 = 下
-        }
         // 1.0.51 修：别每按一次都弹回音量（那是 1.0.50 延迟的主因：每按一次就
         // 走一遍 MPVolumeView 滑杆、触发一次多余 KVO）。
         // 改成只在快到尽头（>0.9 或 <0.1）时才弹回 0.5，平时让音量随按键漂，
@@ -255,6 +259,41 @@ final class HandlebarControl {
             setSystemVolume(0.5)
             lastVolume = 0.5
         }
+        // 1.0.55：确认/返回改走音量键双击。单击等 0.3 秒看第二下有没有来：
+        // 0.3 秒内同向再来一下就是双击（音量加=确认，音量减=返回），
+        // 没来就是单击（音量加=上，音量减=下）。
+        // 上下方向按用户要求调换回来：音量加 = knobPrevious，音量减 = knobNext。
+        let isUp = newVolume > oldVolume
+        let now = Date().timeIntervalSince1970
+        if let pendingIsUp = volumeTapPendingIsUp, pendingIsUp == isUp, now - lastVolumeTapTime < 0.3 {
+            // 双击：取消等着的那一下单击，改发确认/返回。
+            volumeTapWorkItem?.cancel()
+            volumeTapWorkItem = nil
+            volumeTapPendingIsUp = nil
+            lastVolumeTapTime = 0
+            if isUp {
+                onControl(.select) // 双击音量加 = 确认
+            } else {
+                onControl(.back) // 双击音量减 = 返回
+            }
+            return
+        }
+        // 单击候选：先等 0.3 秒，第二下没来再发上/下。
+        volumeTapWorkItem?.cancel()
+        volumeTapPendingIsUp = isUp
+        lastVolumeTapTime = now
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.volumeTapWorkItem = nil
+            self.volumeTapPendingIsUp = nil
+            if isUp {
+                self.onControl(.knobPrevious) // 音量加 = 上
+            } else {
+                self.onControl(.knobNext) // 音量减 = 下
+            }
+        }
+        volumeTapWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
     }
 
     private func setSystemVolume(_ value: Float) {
@@ -277,15 +316,16 @@ final class HandlebarControl {
 
     private func handlePreviousTrack() -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
-        // 1.0.51 修：跟音量键同理对调。实车测 knobPrevious 是下、knobNext 是上，
-        // 所以上一曲（左）走 knobNext、下一曲（右）走 knobPrevious。
-        onControl(.knobNext) // 上一曲 = 左
+        // 1.0.55：跟音量键同理调换回来。上一曲（左）走 knobPrevious、
+        // 下一曲（右）走 knobNext。注：这条路 1.0.50–1.0.54 四轮都没效果，
+        // 左右用户已说不要了，只留着当备用。
+        onControl(.knobPrevious) // 上一曲 = 左
         return .success
     }
 
     private func handleNextTrack() -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
-        onControl(.knobPrevious) // 下一曲 = 右
+        onControl(.knobNext) // 下一曲 = 右
         return .success
     }
 
