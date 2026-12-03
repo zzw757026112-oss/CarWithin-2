@@ -5,7 +5,7 @@ import UIKit
 import os.log
 
 /// 超速弹窗（1.0.33，镜像扩展侧）：与主 App 的 SpeedingDialog 同款渲染
-/// （全帧 848×480、红主题、中心 (424,340)、卡片 560×210、5 秒自动消失）。
+/// （全帧 848×480、红主题、中心 (424,350)、卡片 440×120、5 秒自动消失）。
 /// 扩展看不到主 App 的文件，所以渲染器在这里重复一份；两边保持同步。
 /// 文案用纯字符串（扩展 target 没有 CWL，跟 PhoneBatteryDialog 一致）。
 enum SpeedingDialog {
@@ -16,35 +16,46 @@ enum SpeedingDialog {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            UIColor.black.withAlphaComponent(0.45).setFill()
-            UIRectFill(CGRect(origin: .zero, size: size))
-            // 与电量弹窗同一位置：中心 (424,340)，卡片 560x210。
-            let cardCenter = CGPoint(x: 424, y: 340)
-            let card = CGRect(x: cardCenter.x - 280, y: cardCenter.y - 105, width: 560, height: 210)
+            // C 横向卡片（1.0.37，与主 App 同款）：440x120，中心 (424,350)。不画全屏遮罩。
+            let card = CGRect(x: 204, y: 290, width: 440, height: 120)
             UIColor.black.withAlphaComponent(0.92).setFill()
-            UIBezierPath(roundedRect: card, cornerRadius: 28).fill()
-            UIColor.systemRed.setStroke()
-            UIBezierPath(roundedRect: card.insetBy(dx: 2.5, dy: 2.5), cornerRadius: 26).lineWidth = 5
-            let titleFont = UIFont.systemFont(ofSize: 46, weight: .bold)
-            ("超速" as NSString).draw(in: CGRect(x: card.minX, y: card.minY + 18, width: card.width, height: 56),
+            UIBezierPath(roundedRect: card, cornerRadius: 20).fill()
+            UIColor.systemRed.setFill()
+            UIBezierPath(roundedRect: CGRect(x: card.minX, y: card.minY, width: 10, height: card.height), cornerRadius: 5).fill()
+            let badge = CGRect(x: 234, y: 318, width: 64, height: 64)
+            UIColor.systemRed.setFill()
+            UIBezierPath(ovalIn: badge).fill()
+            let bangFont = UIFont.systemFont(ofSize: 44, weight: .bold)
+            ("!" as NSString).draw(in: CGRect(x: badge.minX, y: badge.minY + 4, width: badge.width, height: badge.height),
+                withAttributes: [.font: bangFont, .foregroundColor: UIColor.white,
+                                 .paragraphStyle: centeredParagraph()])
+            let titleFont = UIFont.systemFont(ofSize: 34, weight: .bold)
+            ("超速" as NSString).draw(in: CGRect(x: 316, y: 312, width: 100, height: 44),
                 withAttributes: [.font: titleFont, .foregroundColor: UIColor.white,
-                                 .paragraphStyle: centeredParagraph()])
+                                 .paragraphStyle: leftParagraph()])
             let speedText = "\(speedKph) km/h"
-            let speedFont = UIFont.monospacedDigitSystemFont(ofSize: 72, weight: .bold)
-            (speedText as NSString).draw(in: CGRect(x: card.minX, y: card.minY + 74, width: card.width, height: 100),
+            let speedFont = UIFont.monospacedDigitSystemFont(ofSize: 40, weight: .bold)
+            (speedText as NSString).draw(in: CGRect(x: 412, y: 310, width: 220, height: 48),
                 withAttributes: [.font: speedFont, .foregroundColor: UIColor.systemRed,
-                                 .paragraphStyle: centeredParagraph()])
+                                 .paragraphStyle: leftParagraph()])
             let hint = "限速 \(limitKph) km/h，请减速"
-            let hintFont = UIFont.systemFont(ofSize: 28, weight: .regular)
-            (hint as NSString).draw(in: CGRect(x: card.minX, y: card.minY + 172, width: card.width, height: 34),
+            let hintFont = UIFont.systemFont(ofSize: 24, weight: .regular)
+            (hint as NSString).draw(in: CGRect(x: 316, y: 366, width: 320, height: 32),
                 withAttributes: [.font: hintFont, .foregroundColor: UIColor.lightGray,
-                                 .paragraphStyle: centeredParagraph()])
+                                 .paragraphStyle: leftParagraph()])
         }.cgImage
     }
 
     private static func centeredParagraph() -> NSParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingTail
+        return paragraph
+    }
+
+    private static func leftParagraph() -> NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
         paragraph.lineBreakMode = .byTruncatingTail
         return paragraph
     }
@@ -179,5 +190,14 @@ final class SpeedingWatcher {
             return nil
         }
         return cachedImage
+    }
+
+    /// 弹窗已显示了多少秒（入场动效用），没在显示返回 nil。
+    /// shownUntil 是到期时刻，displaySeconds 是 5 秒，所以已显示 = 5 - 剩余。
+    func shownElapsed(now: Date = Date()) -> TimeInterval? {
+        guard let until = shownUntil else { return nil }
+        let remaining = until.timeIntervalSince(now)
+        guard remaining > 0 else { return nil }
+        return Self.displaySeconds - remaining
     }
 }

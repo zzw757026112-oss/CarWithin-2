@@ -141,18 +141,21 @@ final class ScreenScaler {
     /// upright on the BGRA dest buffer regardless of which path produced it.
     private func applyPhoneBatteryDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
         guard let dest, let dialog = phoneBattery.dialogIfNeeded() else { return dest }
-        return drawDialog(dialog, on: dest)
+        return drawDialog(dialog, on: dest, elapsed: phoneBattery.shownElapsed())
     }
 
     /// Draws the one-shot speeding dialog over the scaled frame, if showing
     /// (1.0.33). Same full-frame 848x480 CGContext draw as the battery dialog.
     private func applySpeedingDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
         guard let dest, let dialog = speeding.dialogIfNeeded() else { return dest }
-        return drawDialog(dialog, on: dest)
+        return drawDialog(dialog, on: dest, elapsed: speeding.shownElapsed())
     }
 
     /// Draws a full-frame 848x480 dialog image upright onto the BGRA dest buffer.
-    private func drawDialog(_ dialog: CGImage, on dest: CVPixelBuffer) -> CVPixelBuffer {
+    /// 入场动效（1.0.37，与主 App 画布同款）：出现后 0.35 秒内，卡片从下方 36px 处滑入 +
+    /// 从 0.90 放大到 1.0 + 淡入，缓动 ease-out cubic。注意此处坐标系已翻转（y 朝下、
+    /// 原点在左上），卡片中心是 (outWidth/2, 350/480*outHeight)，下滑 dy 为正。
+    private func drawDialog(_ dialog: CGImage, on dest: CVPixelBuffer, elapsed: TimeInterval? = nil) -> CVPixelBuffer {
         CVPixelBufferLockBaseAddress(dest, [])
         defer { CVPixelBufferUnlockBaseAddress(dest, []) }
         guard let base = CVPixelBufferGetBaseAddress(dest) else { return dest }
@@ -164,6 +167,19 @@ final class ScreenScaler {
         ctx.saveGState()
         ctx.translateBy(x: 0, y: CGFloat(outHeight))
         ctx.scaleBy(x: 1, y: -1)
+        if let elapsed, elapsed < 0.35 {
+            let p = max(0, min(1, elapsed / 0.35))
+            let e = 1 - pow(1 - p, 3)
+            let s = 0.90 + 0.10 * e
+            let f = CGFloat(outWidth) / 848
+            let dy = (1 - e) * 36 * f
+            let cx = CGFloat(outWidth) / 2
+            let cy = 350 * CGFloat(outHeight) / 480
+            ctx.setAlpha(e)
+            ctx.translateBy(x: cx, y: cy + dy)
+            ctx.scaleBy(x: s, y: s)
+            ctx.translateBy(x: -cx, y: -cy)
+        }
         ctx.draw(dialog, in: CGRect(x: 0, y: 0, width: outWidth, height: outHeight))
         ctx.restoreGState()
         return dest

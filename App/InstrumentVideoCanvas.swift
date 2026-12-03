@@ -12,6 +12,9 @@ final class InstrumentVideoCanvas {
     private var phoneBatteryOverlay: CIImage?
     /// 超速弹窗（1.0.33）：与电量弹窗同一位置、同一套合成，只在超速时显示。
     private var speedingOverlay: CIImage?
+    /// 入场动效（1.0.37）：弹窗出现时刻，用于算 0.35 秒滑入进度。
+    private var phoneBatteryShownAt: Date?
+    private var speedingShownAt: Date?
     private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     private var cachedJPEG: Data?
     private var cachedBounds: CGRect?
@@ -23,11 +26,15 @@ final class InstrumentVideoCanvas {
     }
 
     func setPhoneBatteryOverlay(_ image: CGImage?) {
+        if image != nil, phoneBatteryOverlay == nil { phoneBatteryShownAt = Date() }
+        if image == nil { phoneBatteryShownAt = nil }
         phoneBatteryOverlay = image.map { CIImage(cgImage: $0) }
         cachedJPEG = nil
     }
 
     func setSpeedingOverlay(_ image: CGImage?) {
+        if image != nil, speedingOverlay == nil { speedingShownAt = Date() }
+        if image == nil { speedingShownAt = nil }
         speedingOverlay = image.map { CIImage(cgImage: $0) }
         cachedJPEG = nil
     }
@@ -87,20 +94,39 @@ final class InstrumentVideoCanvas {
     private func compositedPhoneDialog(over canvas: CIImage, in bounds: CGRect) -> CIImage {
         var result = canvas
         if let phoneBatteryOverlay {
-            result = compositeDialog(phoneBatteryOverlay, over: result, in: bounds)
+            result = compositeDialog(phoneBatteryOverlay, over: result, in: bounds, shownAt: phoneBatteryShownAt)
         }
         if let speedingOverlay {
-            result = compositeDialog(speedingOverlay, over: result, in: bounds)
+            result = compositeDialog(speedingOverlay, over: result, in: bounds, shownAt: speedingShownAt)
         }
         return result
     }
 
-    private func compositeDialog(_ dialog: CIImage, over canvas: CIImage, in bounds: CGRect) -> CIImage {
+    /// 入场动效（1.0.37）：出现后 0.35 秒内，卡片从下方 36px 处滑入 + 从 0.90 放大到 1.0 + 淡入，
+    /// 缓动 ease-out cubic。卡片中心在对话框坐标系是 (424,130)（Core Image y 朝上，
+    /// UIKit 卡片中心 y=350 距顶，对应距底 480-350=130），在 bounds 坐标系乘 factor。
+    /// C 设计无全屏遮罩，整张图只有卡片不透明，整体变换只动卡片。
+    private func compositeDialog(_ dialog: CIImage, over canvas: CIImage, in bounds: CGRect, shownAt: Date?) -> CIImage {
         let factor = bounds.width / PhoneBatteryDialog.frameSize.width
         let scaled = dialog.transformed(by: CGAffineTransform(scaleX: factor, y: factor))
-        let positioned = scaled.transformed(by: CGAffineTransform(
+        var positioned = scaled.transformed(by: CGAffineTransform(
             translationX: (bounds.width - scaled.extent.width) / 2 - scaled.extent.minX,
             y: (bounds.height - scaled.extent.height) / 2 - scaled.extent.minY))
+        if let shownAt {
+            let elapsed = Date().timeIntervalSince(shownAt)
+            if elapsed < 0.35 {
+                let p = max(0, min(1, elapsed / 0.35))
+                let e = 1 - pow(1 - p, 3)
+                let s = 0.90 + 0.10 * e
+                let dy = (1 - e) * 36 * factor
+                let cx = bounds.width / 2
+                let cy = 130 * factor
+                let t = CGAffineTransform(translationX: -cx, y: -cy)
+                    .concatenating(CGAffineTransform(scaleX: s, y: s))
+                    .concatenating(CGAffineTransform(translationX: cx, y: cy - dy))
+                positioned = positioned.transformed(by: t).applyingAlpha(e)
+            }
+        }
         return positioned.composited(over: canvas).cropped(to: bounds)
     }
 }

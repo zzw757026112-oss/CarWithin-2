@@ -44,7 +44,7 @@ enum AlertRelay {
 }
 
 /// 超速弹窗：与手机低电量提醒同一套形式（全帧 848×480、居中卡片、5 秒自动消失），
-/// 只是红色主题、文案带当前车速。位置与电量弹窗一致：中心 (424,340)，下半区中间。
+/// 只是红色主题、文案带当前车速。位置与电量弹窗一致：中心 (424,350)，下半区中间。
 enum SpeedingDialog {
     static let frameSize = CGSize(width: 848, height: 480)
 
@@ -53,36 +53,51 @@ enum SpeedingDialog {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            UIColor.black.withAlphaComponent(0.45).setFill()
-            UIRectFill(CGRect(origin: .zero, size: size))
-            // 与电量弹窗同一位置：中心 (424,340)，卡片 560x210。
-            let cardCenter = CGPoint(x: 424, y: 340)
-            let card = CGRect(x: cardCenter.x - 280, y: cardCenter.y - 105, width: 560, height: 210)
+            // C 横向卡片（1.0.37，用户选）：440x120，中心 (424,350)，x=204-644、y=290-410。
+            // 不画全屏遮罩（只画卡片本身），不挡地图、右上灰卡片也碰不到。
+            let card = CGRect(x: 204, y: 290, width: 440, height: 120)
             UIColor.black.withAlphaComponent(0.92).setFill()
-            UIBezierPath(roundedRect: card, cornerRadius: 28).fill()
-            UIColor.systemRed.setStroke()
-            UIBezierPath(roundedRect: card.insetBy(dx: 2.5, dy: 2.5), cornerRadius: 26).lineWidth = 5
-            let title = CWL("超速")
-            let titleFont = UIFont.systemFont(ofSize: 46, weight: .bold)
-            (title as NSString).draw(in: CGRect(x: card.minX, y: card.minY + 18, width: card.width, height: 56),
+            UIBezierPath(roundedRect: card, cornerRadius: 20).fill()
+            // 左侧红色竖条（10 宽）。
+            UIColor.systemRed.setFill()
+            UIBezierPath(roundedRect: CGRect(x: card.minX, y: card.minY, width: 10, height: card.height), cornerRadius: 5).fill()
+            // 红色圆标 + 白色感叹号。
+            let badge = CGRect(x: 234, y: 318, width: 64, height: 64)
+            UIColor.systemRed.setFill()
+            UIBezierPath(ovalIn: badge).fill()
+            let bangFont = UIFont.systemFont(ofSize: 44, weight: .bold)
+            ("!" as NSString).draw(in: CGRect(x: badge.minX, y: badge.minY + 4, width: badge.width, height: badge.height),
+                withAttributes: [.font: bangFont, .foregroundColor: UIColor.white,
+                                 .paragraphStyle: centeredParagraph()])
+            // 第一行：超速 + 车速。
+            let titleFont = UIFont.systemFont(ofSize: 34, weight: .bold)
+            (CWL("超速") as NSString).draw(in: CGRect(x: 316, y: 312, width: 100, height: 44),
                 withAttributes: [.font: titleFont, .foregroundColor: UIColor.white,
-                                 .paragraphStyle: centeredParagraph()])
+                                 .paragraphStyle: leftParagraph()])
             let speedText = "\(speedKph) km/h"
-            let speedFont = UIFont.monospacedDigitSystemFont(ofSize: 72, weight: .bold)
-            (speedText as NSString).draw(in: CGRect(x: card.minX, y: card.minY + 74, width: card.width, height: 100),
+            let speedFont = UIFont.monospacedDigitSystemFont(ofSize: 40, weight: .bold)
+            (speedText as NSString).draw(in: CGRect(x: 412, y: 310, width: 220, height: 48),
                 withAttributes: [.font: speedFont, .foregroundColor: UIColor.systemRed,
-                                 .paragraphStyle: centeredParagraph()])
+                                 .paragraphStyle: leftParagraph()])
+            // 第二行：限速提示。
             let hint = CWL("限速 {1} km/h，请减速", ["\(limitKph)"])
-            let hintFont = UIFont.systemFont(ofSize: 28, weight: .regular)
-            (hint as NSString).draw(in: CGRect(x: card.minX, y: card.minY + 172, width: card.width, height: 34),
+            let hintFont = UIFont.systemFont(ofSize: 24, weight: .regular)
+            (hint as NSString).draw(in: CGRect(x: 316, y: 366, width: 320, height: 32),
                 withAttributes: [.font: hintFont, .foregroundColor: UIColor.lightGray,
-                                 .paragraphStyle: centeredParagraph()])
+                                 .paragraphStyle: leftParagraph()])
         }.cgImage
     }
 
     private static func centeredParagraph() -> NSParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingTail
+        return paragraph
+    }
+
+    private static func leftParagraph() -> NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
         paragraph.lineBreakMode = .byTruncatingTail
         return paragraph
     }
@@ -100,10 +115,20 @@ final class SpeedingMonitor {
 
     private var armed = true
     private var showing = false
-    private var hideTimer: Timer?
+    /// 5 秒到期时刻（Date 驱动，不依赖 Timer；轮询每 0.5 秒调一次 updateSpeed，
+    /// 到期在下次轮询时隐藏，误差 < 0.5 秒。修 1.0.36 的 bug：Timer 在 BLE 回调里
+    /// 建在非主 RunLoop 上不触发，超速弹窗只在车速回落时才消失）。
+    private var hideAt: Date?
 
     /// 喂入最新车速（km/h），每 0.5 秒轮询一次。nil 表示本次没读到车速，不做状态变化。
     func updateSpeed(_ kph: Double?) {
+        // 5 秒到期检查（放最前面：即使本次没读到车速也照常隐藏）。
+        if showing, let hideAt, Date() >= hideAt {
+            showing = false
+            self.hideAt = nil
+            onChange?(nil)
+            // 超时隐藏不发 clear（扩展侧自己也有 5 秒计时）；重新武装只发生在车速回落时。
+        }
         guard AlertSettings.speedingEnabled else { return }
         guard let kph else { return }
         let limit = Double(AlertSettings.speedLimitKph)
@@ -114,17 +139,13 @@ final class SpeedingMonitor {
                 let speed = Int(kph)
                 onChange?(speed)
                 AlertRelay.postSpeedingShow(kph: speed, limitKph: Int(limit))
-                hideTimer?.invalidate()
-                hideTimer = Timer.scheduledTimer(withTimeInterval: Self.displaySeconds, repeats: false) { [weak self] _ in
-                    self?.hideAfterTimeout()
-                }
+                hideAt = Date().addingTimeInterval(Self.displaySeconds)
             }
             // 已在显示：不重弹、不重置计时；已警告过且仍超速：保持安静。
         } else {
             armed = true
             if showing {
-                hideTimer?.invalidate()
-                hideTimer = nil
+                hideAt = nil
                 showing = false
                 onChange?(nil)
                 AlertRelay.postSpeedingClear()
@@ -134,21 +155,11 @@ final class SpeedingMonitor {
 
     /// 投屏会话开始时重置：一次新鲜警告的机会（与电量提醒的 beginCasting 同款）。
     func beginCasting() {
-        hideTimer?.invalidate()
-        hideTimer = nil
+        hideAt = nil
         if showing {
             showing = false
             onChange?(nil)
         }
         armed = true
-    }
-
-    private func hideAfterTimeout() {
-        hideTimer?.invalidate()
-        hideTimer = nil
-        guard showing else { return }
-        showing = false
-        onChange?(nil)
-        // 超时隐藏不发 clear（扩展侧自己也有 5 秒计时）；重新武装只发生在车速回落时。
     }
 }
