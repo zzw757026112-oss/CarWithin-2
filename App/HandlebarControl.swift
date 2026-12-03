@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）；1.0.60 把其余可能发来的命令也注册上（快进/快退/跳过/停止），1.0.59 实车证明占位没问题但按下还是从未收到，命令可能不是 toggle/play/pause 而是另一种；1.0.60 实车+备忘录测试证明 MPRemoteCommandCenter 这条路死了（全部命令注册了还是从未收到）、按下也不是 HID 键盘按键（备忘录里打不出字），所以 1.0.61 改走双滚：同方向两下、间隔 ≤2 秒 = 确认/返回（用户 2026-12-03 16:03 定的规则），走能用的音量通道，不再等按下命令；1.0.62 窗口 2 秒→1 秒（用户说 2 秒容易误触）、方向调换（双滚上=返回，双滚下=确认，用户要求更符合逻辑），双滚方案实车验证成功）。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）；1.0.60 把其余可能发来的命令也注册上（快进/快退/跳过/停止），1.0.59 实车证明占位没问题但按下还是从未收到，命令可能不是 toggle/play/pause 而是另一种；1.0.60 实车+备忘录测试证明 MPRemoteCommandCenter 这条路死了（全部命令注册了还是从未收到）、按下也不是 HID 键盘按键（备忘录里打不出字），所以 1.0.61 改走双滚：同方向两下、间隔 ≤2 秒 = 确认/返回（用户 2026-12-03 16:03 定的规则），走能用的音量通道，不再等按下命令；1.0.62 窗口 2 秒→1 秒（用户说 2 秒容易误触）、方向调换（双滚上=返回，双滚下=确认，用户要求更符合逻辑），双滚方案实车验证成功；诊断行在 1.0.62 里删掉（双滚已验证成功，诊断用不到了，用户要求删）。
 ///
 /// 映射（用户 2026-12-03 定，1.0.55 修、1.0.56 撤双击后）：
 ///   滚轮往上滚 = 上，滚轮往下滚 = 下，
@@ -61,63 +61,10 @@ final class HandlebarControl {
     /// 播放暂停的双击/长按判定：第一下先等 0.35 秒，第二下到了就是返回，没到就是确认。
     private var playPauseWorkItem: DispatchWorkItem?
     private var playPausePending = false
-    /// 诊断（1.0.58）：实车上看按下到底卡在哪一步。
-    /// 上次收到滚轮按下（toggle/play/pause 命令）的时间与种类。
-    private(set) var lastPressAt: Date?
-    private(set) var lastPressKind = ""
-    /// 上次滚轮滚动（音量变化）的时间——对照项：它会变、按下不变，
-    /// 就说明按下真的没发到 App（而不是诊断页没刷新）。
-    private(set) var lastVolumeScrollAt: Date?
     /// 双滚判定（1.0.61）：上一次滚动的时间与方向（1=往上滚，-1=往下滚）。
-    /// 同方向两下、间隔 ≤2 秒 = 双滚；间隔 >2 秒或换方向 = 正常上下。
+    /// 同方向两下、间隔 ≤1 秒 = 双滚；间隔 >1 秒或换方向 = 正常上下。
     private var lastScrollAt: Date?
     private var lastScrollDirection = 0
-    /// 上次双滚的时间与种类（1.0.61 诊断）：确认/返回。
-    private(set) var lastDoubleAt: Date?
-    private(set) var lastDoubleKind = ""
-    /// 上次双滚诊断。
-    var diagnosticLastDouble: String {
-        guard let at = lastDoubleAt else { return "从未双滚" }
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return "\(f.string(from: at)) \(lastDoubleKind)"
-    }
-    /// 上次占住正在播放位的时间（1.0.59，持久记录：离开 CarPlay 会放掉占位，
-    /// 但这个时间留着，能证明占位在 CarPlay 里到底有没有建立过）。
-    private(set) var lastClaimAt: Date?
-    /// 占住时无声在不在播（1.0.59）：占位建立那一刻无声播没播起来。
-    private(set) var lastClaimSilentWasPlaying = false
-    /// 上次占住正在播放位诊断。
-    var diagnosticLastClaim: String {
-        guard let at = lastClaimAt else { return "从未占住" }
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return "\(f.string(from: at))（无声\(lastClaimSilentWasPlaying ? "在播" : "没播"))"
-    }
-    /// 正在播放位诊断：占住没、无声在播没。
-    var diagnosticNowPlaying: String {
-        guard didClaimNowPlaying else { return "未占住" }
-        return (silentPlayer?.isPlaying == true) ? "已占住·无声在播" : "已占住·无声停了"
-    }
-    /// 上次收到按下诊断。
-    var diagnosticLastPress: String {
-        guard let at = lastPressAt else { return "从未收到" }
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return "\(f.string(from: at)) \(lastPressKind)"
-    }
-    /// 上次滚轮滚动诊断（对照项）。
-    var diagnosticLastScroll: String {
-        guard let at = lastVolumeScrollAt else { return "从未滚动" }
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f.string(from: at)
-    }
-    /// 接管状态诊断。
-    var diagnosticHandling: String {
-        guard isEnabled else { return "未接管（开关关）" }
-        return shouldHandle() ? "接管中" : "未接管（不在 CarPlay 界面）"
-    }
     /// 上一次判定时是否在接管：刚变成“该接管”那一刻记下目标音量。
     private var wasHandling = false
     /// 闭包版 addTarget(handler:) 返回的 token，stop 时用它注销。
@@ -183,10 +130,6 @@ final class HandlebarControl {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
         ]
         didClaimNowPlaying = true
-        // 诊断（1.0.59）：记下这次占位的时间与无声播没播起来（持久记录，
-        // 离开 CarPlay 放掉占位后还能看）。
-        lastClaimAt = Date()
-        lastClaimSilentWasPlaying = silentPlayer?.isPlaying == true
     }
 
     /// 把“正在播放”位还回去（退出接管时调）。
@@ -318,19 +261,19 @@ final class HandlebarControl {
         center.skipBackwardCommand.isEnabled = true
         center.stopCommand.isEnabled = true
         seekForwardToken = center.seekForwardCommand.addTarget { [weak self] _ in
-            self?.handleTogglePlayPause(kind: "快进") ?? .commandFailed
+            self?.handleTogglePlayPause() ?? .commandFailed
         }
         seekBackwardToken = center.seekBackwardCommand.addTarget { [weak self] _ in
-            self?.handleTogglePlayPause(kind: "快退") ?? .commandFailed
+            self?.handleTogglePlayPause() ?? .commandFailed
         }
         skipForwardToken = center.skipForwardCommand.addTarget { [weak self] _ in
-            self?.handleTogglePlayPause(kind: "跳过前进") ?? .commandFailed
+            self?.handleTogglePlayPause() ?? .commandFailed
         }
         skipBackwardToken = center.skipBackwardCommand.addTarget { [weak self] _ in
-            self?.handleTogglePlayPause(kind: "跳过后退") ?? .commandFailed
+            self?.handleTogglePlayPause() ?? .commandFailed
         }
         stopToken = center.stopCommand.addTarget { [weak self] _ in
-            self?.handleTogglePlayPause(kind: "停止") ?? .commandFailed
+            self?.handleTogglePlayPause() ?? .commandFailed
         }
         // 1.0.52：每 2 秒主动查一次接管状态。只靠按键触发 claim 不够——
         // 用户先按切歌键时命令还没发过来，isHandlingNow 不会被调到，占位
@@ -399,8 +342,6 @@ final class HandlebarControl {
         lastVolume = newVolume
         guard isHandlingNow() else { return }
         guard abs(newVolume - oldVolume) > 0.001 else { return }
-        // 诊断对照项：记下这次滚动的时间。
-        lastVolumeScrollAt = Date()
         // 1.0.56：双击撤掉（滚轮没法双击，1.0.55 错了）。恢复单击立即发上/下，
         // 不等双击窗口，延迟也没了。
         // 上下方向按用户要求调换回来：滚轮往上滚 = knobPrevious（上），
@@ -422,14 +363,11 @@ final class HandlebarControl {
             // 双滚。
             lastScrollAt = nil
             lastScrollDirection = 0
-            lastDoubleAt = now
             if dir == 1 {
                 // 1.0.62：双滚上 = 返回。返回不依赖焦点，不用补，直接发返回。
-                lastDoubleKind = "返回"
                 onControl(.back)
             } else {
                 // 1.0.62：双滚下 = 确认。补一下往上回到原来那项，再确认。
-                lastDoubleKind = "确认"
                 onControl(.knobPrevious) // 补一下往上，回到原来那项
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                     self?.onControl(.select)
@@ -488,13 +426,7 @@ final class HandlebarControl {
         return .success
     }
 
-    private func handleTogglePlayPause(kind: String = "播放暂停") -> MPRemoteCommandHandlerStatus {
-        // 诊断：先记下这次按下（在接管判定之前）。用户按了滚轮、这里没变，
-        // 就说明命令根本没发到 App；这里变了但没确认，就是接管判定拦住了。
-        // kind 是命令种类（1.0.60 起，快进/快退/跳过/停止也会记进来），
-        // 诊断里能看到车把到底发的是哪一种。
-        lastPressAt = Date()
-        lastPressKind = kind
+    private func handleTogglePlayPause() -> MPRemoteCommandHandlerStatus {
         guard isHandlingNow() else { return .commandFailed }
         if playPausePending {
             // 0.35 秒内第二下：长按（按住重复发命令）或双击 = 返回。

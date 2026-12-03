@@ -2853,21 +2853,11 @@ extension ReceiverViewController {
                     .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl)
                 ]),
                 // 车把按键（1.0.48）：用车把键控 CarPlay。只在 CarPlay 界面且 CarPlay 已启动时接管。
-                // 诊断（1.0.58/1.0.59）：按下滚轮后回设置页看——“上次收到按下”有时间=按到了，
-                // 没时间=命令根本没发到 App；“上次滚轮滚动”有时间=本页在刷新（对照项）。
-                // “上次占住正在播放位”有时间=占位在 CarPlay 里建立过（离开 CarPlay 会放掉，
-                // 但这个时间留着），没时间=占位从来没建立过。
-                // 1.0.61：确认/返回改走双滚（按下那条路已证死），双滚后回设置页看“上次双滚”。
-                // 1.0.62：窗口 2 秒→1 秒、方向调换（双滚上=返回，双滚下=确认）。
-                // 设置页每次出现都会重建，诊断是现取的。
+                // 1.0.61：确认/返回改走双滚（按下那条路已证死）。
+                // 1.0.62：窗口 2 秒→1 秒、方向调换（双滚上=返回，双滚下=确认）；诊断行删掉
+                // （双滚已验证成功，诊断用不到了，用户要求删）。
                 SettingsSection(CWL("车把按键"), footer: CWL("滚轮往上滚=上，往下滚=下；同方向一秒内连滚两下：往上=返回，往下=确认；超过一秒就是正常的上下。走 CarPlay 旋钮，仪表上不用自己画焦点。开着时滚轮不再调音量（会弹回原音量），关掉恢复。"), [
-                    .control(CWL("车把按键控制 CarPlay"), icon: ("steeringwheel", .systemBlue), handlebarSwitch),
-                    .info(CWL("正在播放位"), handlebarControl.diagnosticNowPlaying),
-                    .info(CWL("接管状态"), handlebarControl.diagnosticHandling),
-                    .info(CWL("上次收到按下"), handlebarControl.diagnosticLastPress),
-                    .info(CWL("上次滚轮滚动"), handlebarControl.diagnosticLastScroll),
-                    .info(CWL("上次占住正在播放位"), handlebarControl.diagnosticLastClaim),
-                    .info(CWL("上次双滚"), handlebarControl.diagnosticLastDouble)
+                    .control(CWL("车把按键控制 CarPlay"), icon: ("steeringwheel", .systemBlue), handlebarSwitch)
                 ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
