@@ -3771,6 +3771,15 @@ extension ReceiverViewController {
             self.mirrorStartButton.setTitle(mirroring ? CWL("停止镜像投屏") : CWL("开始镜像投屏"), for: .normal)
             self.mirrorStartButton.configuration?.image = UIImage(systemName: mirroring ? "stop.fill" : "play.fill")
             self.mirrorStatusLabel.text = mirroring ? CWL("正在镜像投屏") : CWL("准备就绪")
+            // 1.0.46：锁屏断开后，App 约 6 秒后才知道广播停了（看门狗翻回 false），
+            // 这时才是真正该弹选择器重连的时刻。解锁那一刻 isMirroring 还是旧的 true，
+            // 在 becameActive 里试是试不成的。
+            if !mirroring, self.isMirrorMode {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.mirrorCastController.reconnectAfterLockIfNeeded(from: self)
+                }
+            }
         }
         mirrorCastController.onError = { [weak self] message in
             self?.mirrorStatusLabel.text = message

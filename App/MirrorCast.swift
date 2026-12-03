@@ -52,11 +52,12 @@ final class MirrorCastController: NSObject {
         NotificationCenter.default.addObserver(
             self, selector: #selector(noteForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil)
-        // 1.0.45：锁屏断开重连。锁屏会杀掉录屏广播（iOS 行为），解锁后须重新开播。
-        // 锁的那一刻记下来（App 被挂起前还能收到这个通知），解锁回镜像界面时自动弹选择器。
+        // 1.0.45/1.0.46：锁屏断开重连。锁屏会杀掉录屏广播（iOS 行为），解锁后须重新开播。
+        // 切后台那一刻记下来（App 被挂起前一定能收到 didEnterBackground；
+        // 锁屏通知依赖开机密码/数据保护，不可靠）。解锁回镜像界面时自动弹选择器。
         NotificationCenter.default.addObserver(
-            self, selector: #selector(noteDeviceLocked),
-            name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+            self, selector: #selector(noteEnteredBackground),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
 
     /// 回前台：心跳基线刷成现在，防看门狗拿切后台前的旧时间戳误判扩展已死。
@@ -68,9 +69,9 @@ final class MirrorCastController: NSObject {
     /// 解锁回镜像界面时自动弹开播选择器。只记一次，重连尝试后清掉。
     private(set) var needsReconnectAfterLock = false
 
-    /// 设备要锁屏了：若正在镜像，广播马上会被杀，记一笔待重连。
-    /// 锁屏通知在 App 被挂起前送达，所以这里还能跑。
-    @objc private func noteDeviceLocked() {
+    /// 切后台了：若正在镜像，广播可能被杀（锁屏一定会杀），记一笔待重连。
+    /// didEnterBackground 在 App 被挂起前一定送达，所以这里还能跑。
+    @objc private func noteEnteredBackground() {
         if isMirroring {
             needsReconnectAfterLock = true
         }
@@ -83,8 +84,11 @@ final class MirrorCastController: NSObject {
     @discardableResult
     func reconnectAfterLockIfNeeded(from presenter: UIViewController) -> Bool {
         guard needsReconnectAfterLock else { return false }
-        needsReconnectAfterLock = false
+        // 1.0.46：先判 isMirroring 再清标记。解锁那一刻 isMirroring 还是旧的 true
+        //（扩展已死但 App 还没发现，看门狗约 6 秒后才翻回 false），
+        // 若先清标记再返回，这一枪就白白消耗掉，之后再也不会重连。
         guard !isMirroring else { return false }
+        needsReconnectAfterLock = false
         guard UIApplication.shared.applicationState == .active else { return false }
         // 防线（1.0.30 同款）：view 还没进 window 时不弹选择器，系统弹框没地方挂会闪退。
         guard presenter.isViewLoaded, presenter.view.window != nil else { return false }
@@ -256,8 +260,10 @@ final class MirrorCastController: NSObject {
     }
 
     /// 点「停止镜像投屏」：再触发一次选择器，弹出停播确认，用户点一下即停播。
+    /// 手动停就是不想重连，把锁屏待重连标记清掉，免得停播后又自动弹出来。
     func stopMirror() {
         guard isMirroring else { return }
+        needsReconnectAfterLock = false
         triggerPicker()
     }
 
