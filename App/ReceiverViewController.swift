@@ -326,6 +326,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let castModeControl = UISegmentedControl(items: [CWL("本机 CarPlay"), CWL("镜像投屏")])
     /// 镜像投屏控制器：录屏扩展的启动/停止、方向与显示模式接力、与 CarPlay 互斥。
     private let mirrorCastController = MirrorCastController()
+    /// 车把按键控制 CarPlay（1.0.48）：音量键/切歌键/播放暂停键发旋钮 HID。
+    private let handlebarControl = HandlebarControl()
+    /// 车把按键开关（设置页“车把按键”卡片里那行）。
+    private let handlebarSwitch = UISwitch()
     /// CarPlay 的 hero 卡片（viewDidLoad 里赋值）：切换动画时与镜像卡片二选一。
     private var heroCardView: UIStackView?
     /// 镜像卡片（绿）：只在镜像界面显示，与 CarPlay 的 heroStack 二选一。
@@ -616,6 +620,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         applyAppearance()
         mirrorCastController.startPostingRelays()
+        // 车把按键控制 CarPlay（1.0.48）：只在 CarPlay 界面且 CarPlay 已启动时接管按键，
+        // 镜像界面不接管（镜像扩展自己管按键）；没启动时按键恢复原功能。
+        handlebarControl.shouldHandle = { [weak self] in
+            guard let self else { return false }
+            return !self.isMirrorMode && self.running
+        }
+        handlebarControl.onControl = { [weak self] control in
+            self?.receiver.press(control)
+        }
+        handlebarControl.start()
         refreshVideoOutputSummary()
 
         startButton.configuration = .filled(); startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
@@ -2838,6 +2852,10 @@ extension ReceiverViewController {
                     .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
                     .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl)
                 ]),
+                // 车把按键（1.0.48）：用车把键控 CarPlay。只在 CarPlay 界面且 CarPlay 已启动时接管。
+                SettingsSection(CWL("车把按键"), footer: CWL("音量加=上，音量减=下，上一曲=左，下一曲=右，播放暂停=确认，长按播放暂停=返回。走 CarPlay 旋钮，仪表上不用自己画焦点。开着时音量键不再调音量（会弹回原音量），关掉恢复。"), [
+                    .control(CWL("车把按键控制 CarPlay"), icon: ("steeringwheel", .systemBlue), handlebarSwitch)
+                ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                 ]),
@@ -3312,6 +3330,9 @@ extension ReceiverViewController {
         // 提醒开关与限速（1.0.33）：默认全开，限速默认 60。
         phoneLowBatteryAlertSwitch.isOn = AlertSettings.phoneLowBatteryEnabled
         speedingAlertSwitch.isOn = AlertSettings.speedingEnabled
+        // 车把按键开关（1.0.48）：默认关，开了才接管车把键。
+        handlebarSwitch.isOn = handlebarControl.isEnabled
+        handlebarSwitch.addTarget(self, action: #selector(handlebarSettingsChanged), for: .valueChanged)
         speedLimitStepper.minimumValue = 35
         speedLimitStepper.maximumValue = 60
         speedLimitStepper.stepValue = 5
@@ -3361,6 +3382,12 @@ extension ReceiverViewController {
         defaults.set(phoneLowBatteryAlertSwitch.isOn, forKey: AlertSettings.phoneLowBatteryEnabledKey)
         defaults.set(speedingAlertSwitch.isOn, forKey: AlertSettings.speedingEnabledKey)
         AlertRelay.postBatterySwitch(enabled: phoneLowBatteryAlertSwitch.isOn)
+        reloadVisibleSettings()
+    }
+
+    /// 车把按键开关（1.0.48）：存开关状态。关掉后车把键恢复原功能（调音量/切歌）。
+    @objc private func handlebarSettingsChanged() {
+        handlebarControl.isEnabled = handlebarSwitch.isOn
         reloadVisibleSettings()
     }
 

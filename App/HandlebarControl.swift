@@ -1,0 +1,181 @@
+import AVFoundation
+import MediaPlayer
+import UIKit
+
+/// 车把按键控制 CarPlay（1.0.48）。
+///
+/// 映射（用户 2026-12-03 定）：
+///   音量加 = 上，音量减 = 下，上一曲 = 左，下一曲 = 右，
+///   播放暂停 = 确认，长按播放暂停（或双击）= 返回。
+///
+/// 原理：方向统一发给 CarPlay 的旋钮 HID（`receiver.press`），iOS 自己移焦点，
+/// 不用猜 CarPlay 界面布局、不用自己画焦点、不用合成点击——旋钮就是
+/// 宝马 iDrive 那套，CarPlay 原生支持。
+///   上/左 = .knobPrevious（上一项），下/右 = .knobNext（下一项），
+///   确认 = .select，返回 = .back。
+///
+/// 输入来源：
+///   音量加/减走 AVAudioSession.outputVolume 的 KVO（可靠，任何 App 播放都触发），
+///   认出方向后把音量弹回目标值（这样导航不改音量）；目标值取开启时的音量，
+///   若在 0 或 1 的尽头则先挪到 0.5，保证上下都有余量。
+///   上一曲/下一曲/播放暂停走 MPRemoteCommandCenter（尽力拦截；若音乐 App
+///   占着会话收不到，按钮就仍按原来那样控制音乐，音量键导航照常可用）。
+///   播放暂停的“长按”按双击判定：0.35 秒内来两下就是返回（车把键按住若重复发命令，
+///   也算两下）；单下则 0.35 秒后发确认。0.35 秒的确认延迟可接受。
+final class HandlebarControl {
+    /// 设置开关（UserDefaults key），默认关。
+    static let enabledKey = "carwithin.handlebar.enabled"
+
+    var isEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.enabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.enabledKey) }
+    }
+
+    /// 调用方决定当前是否该接管按键：只在 CarPlay 界面且 CarPlay 已连接时才接管，
+    /// 否则按键恢复原功能（调音量/切歌）。
+    var shouldHandle: () -> Bool = { false }
+    /// 按键翻译出的 CarPlay 控制，调用方接到后调 `receiver.press`。
+    var onControl: (CarPlayControl) -> Void = { _ in }
+
+    private var volumeObservation: NSKeyValueObservation?
+    private var lastVolume: Float = 0.5
+    /// 目标音量：导航时音量被弹回这里。开启接管时取当前音量（在尽头则挪到 0.5）。
+    private var targetVolume: Float = 0.5
+    /// 正在用代码弹回音量：这次 KVO 是自己引起的，忽略，不当一次按键。
+    private var snappingVolume = false
+    /// 音量滑杆（MPVolumeView 里那个），用来用代码改系统音量。
+    private var volumeSlider: UISlider?
+
+    /// 播放暂停的双击/长按判定：第一下先等 0.35 秒，第二下到了就是返回，没到就是确认。
+    private var playPauseWorkItem: DispatchWorkItem?
+    private var playPausePending = false
+    /// 上一次判定时是否在接管：刚变成“该接管”那一刻记下目标音量。
+    private var wasHandling = false
+
+    /// 当前是否该接管（开关开着且在 CarPlay 界面且 CarPlay 已连接）。
+    /// 刚变成“该接管”那一刻记下目标音量（在尽头则挪到 0.5）。
+    private func isHandlingNow() -> Bool {
+        let handling = isEnabled && shouldHandle()
+        if handling && !wasHandling {
+            noteHandlingBegan()
+        }
+        wasHandling = handling
+        return handling
+    }
+
+    init() {
+        lastVolume = AVAudioSession.sharedInstance().outputVolume
+        targetVolume = lastVolume
+    }
+
+    /// 开始监听（App 启动时调一次；开关与接管条件在回调里再判）。
+    func start() {
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            guard let self, let newVolume = change.newValue else { return }
+            self.handleVolumeChange(newVolume)
+        }
+        let center = MPRemoteCommandCenter.shared()
+        center.previousTrackCommand.addTarget(self, action: #selector(handlePreviousTrack))
+        center.nextTrackCommand.addTarget(self, action: #selector(handleNextTrack))
+        center.togglePlayPauseCommand.addTarget(self, action: #selector(handleTogglePlayPause))
+    }
+
+    /// 停止监听（一般不用调，单例跟 App 同寿）。
+    func stop() {
+        volumeObservation?.invalidate()
+        volumeObservation = nil
+        let center = MPRemoteCommandCenter.shared()
+        center.previousTrackCommand.removeTarget(self)
+        center.nextTrackCommand.removeTarget(self)
+        center.togglePlayPauseCommand.removeTarget(self)
+        playPauseWorkItem?.cancel()
+        playPauseWorkItem = nil
+    }
+
+    /// 接管开始时调：记下当前音量当目标值（在尽头则挪到 0.5，保证上下都有余量）。
+    func noteHandlingBegan() {
+        let current = AVAudioSession.sharedInstance().outputVolume
+        targetVolume = current
+        lastVolume = current
+        if targetVolume <= 0.0 || targetVolume >= 1.0 {
+            targetVolume = 0.5
+            setSystemVolume(0.5)
+            lastVolume = 0.5
+        }
+    }
+
+    // MARK: - 音量键（上/下）
+
+    private func handleVolumeChange(_ newVolume: Float) {
+        if snappingVolume {
+            snappingVolume = false
+            lastVolume = newVolume
+            return
+        }
+        let oldVolume = lastVolume
+        lastVolume = newVolume
+        guard isHandlingNow() else { return }
+        guard abs(newVolume - oldVolume) > 0.001 else { return }
+        if newVolume > oldVolume {
+            onControl(.knobPrevious) // 音量加 = 上 = 上一项
+        } else {
+            onControl(.knobNext) // 音量减 = 下 = 下一项
+        }
+        snapVolumeBack()
+    }
+
+    /// 把音量弹回目标值（导航不改音量）。弹回那次 KVO 用 snappingVolume 标记忽略。
+    private func snapVolumeBack() {
+        guard abs(lastVolume - targetVolume) > 0.001 else { return }
+        setSystemVolume(targetVolume)
+    }
+
+    private func setSystemVolume(_ value: Float) {
+        if volumeSlider == nil {
+            let volumeView = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
+            volumeSlider = volumeView.subviews.compactMap { $0 as? UISlider }.first
+            // 不加进界面，只借它的滑杆改音量；volumeView 自身被 slider 强引用着不会释放。
+            _ = volumeView
+        }
+        guard let slider = volumeSlider else { return }
+        snappingVolume = true
+        slider.setValue(value, animated: false)
+        slider.sendActions(for: .touchUpInside)
+    }
+
+    // MARK: - 上一曲/下一曲/播放暂停（左/右/确认/返回）
+
+    @objc private func handlePreviousTrack() -> MPRemoteCommandHandlerStatus {
+        guard isHandlingNow() else { return .commandFailed }
+        onControl(.knobPrevious) // 上一曲 = 左 = 上一项
+        return .success
+    }
+
+    @objc private func handleNextTrack() -> MPRemoteCommandHandlerStatus {
+        guard isHandlingNow() else { return .commandFailed }
+        onControl(.knobNext) // 下一曲 = 右 = 下一项
+        return .success
+    }
+
+    @objc private func handleTogglePlayPause() -> MPRemoteCommandHandlerStatus {
+        guard isHandlingNow() else { return .commandFailed }
+        if playPausePending {
+            // 0.35 秒内第二下：长按（按住重复发命令）或双击 = 返回。
+            playPausePending = false
+            playPauseWorkItem?.cancel()
+            playPauseWorkItem = nil
+            onControl(.back)
+            return .success
+        }
+        playPausePending = true
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.playPausePending = false
+            self.playPauseWorkItem = nil
+            self.onControl(.select) // 单下 = 确认
+        }
+        playPauseWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+        return .success
+    }
+}
