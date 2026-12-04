@@ -3503,20 +3503,53 @@ extension ReceiverViewController {
     }
 
     /// 仪表 Wi-Fi 掉线 6 秒（三次采样）后才停，避开路由切换时的瞬时断流。
+    /// 1.0.69：车辆关机再开机后自动重开导航——仪表 Wi-Fi 断线后又回来了（断过 6 秒以上），
+    /// 且正在投屏中，就自动重发 0x71 让仪表重新打开导航投屏，等同自动点“手动打开导航投屏”。
+    /// 之前只有自动启动时才重发 0x71，投屏中途车辆断电重开后仪表不显示，非得手动点一次。
+    /// 注意：断线检测不依赖“断开后自动停止”开关（开关只决定断线后要不要停掉投屏），
+    /// 所以恢复检测放在开关判断前面，开关关着也能自动重开导航。
     private func autoStopIfDashboardLost() {
-        guard autoStopSwitch.isOn, outputMode.usesInstrumentWiFi else { return }
+        guard outputMode.usesInstrumentWiFi else { return }
         // 未运行时持续刷新基准，避免长时间空闲后一开投就按旧时间戳判停。
         guard running || waitingForNetwork else {
             lastDashboardSeen = Date()
             return
         }
         if let address = ReceiverConfiguration.wifiIPv4Address(), isDashboardNetwork(address) {
+            // Wi-Fi 回来了，且上次见到仪表已是 6 秒前（中间断过线）：车辆关机再开机了。
+            if running, Date().timeIntervalSince(lastDashboardSeen) >= 6 {
+                log(CWL("检测到仪表 Wi-Fi 恢复，自动重新打开导航投屏"))
+                startNinebotNaviIfNeeded()
+                startNaviRetryTimer()
+            }
             lastDashboardSeen = Date()
             return
         }
+        // Wi-Fi 断了：只有开了“断开后自动停止”才 6 秒后停。
+        guard autoStopSwitch.isOn else { return }
         guard Date().timeIntervalSince(lastDashboardSeen) >= 6 else { return }
         log(CWL("自动停止：仪表 Wi-Fi 已断开"))
         stop()
+    }
+
+    /// 防断电重开（1.0.69）：仪表 Wi-Fi 恢复后重发 0x71 的重试定时器。
+    /// 车刚通电时 BLE 未就绪，首次 0x71 可能发不出去，每 3 秒重试一次，最多 10 次（30 秒），
+    /// 直到仪表确认导航已开（isActive）或 CarPlay 停掉为止。与 beginAutoStart 里的重试同款。
+    private func startNaviRetryTimer() {
+        autoStartNaviRetryTimer?.invalidate()
+        var naviRetries = 0
+        let naviTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            if self.ninebotNaviOpener.isActive || naviRetries >= 10 || !self.running {
+                timer.invalidate()
+                if self.autoStartNaviRetryTimer === timer { self.autoStartNaviRetryTimer = nil }
+                return
+            }
+            naviRetries += 1
+            self.log(CWL("自动开导航投屏重试 {1}/10", [String(naviRetries)]))
+            self.startNinebotNaviIfNeeded()
+        }
+        autoStartNaviRetryTimer = naviTimer
     }
 
     /// 自动查找仪表 IP 的型号没有固定目标网段，无法判定；非仪表输出返回 nil。
