@@ -226,7 +226,7 @@ final class ScreenCaster {
         startPongReceive()
         startHeartbeat()
         startPacer()
-        log.info("mirror：开始推流 → \(ip):5012（848x480 @\(streamFPS)fps \(streamBitrate / 1000)kbps，\(QualityRelay.label(for: quality))）")
+        log.info("mirror：开始推流 → \(ip):5012（848x480 @\(self.streamFPS)fps \(self.streamBitrate / 1000)kbps，\(QualityRelay.label(for: quality))）")
     }
 
     private func startPongReceive() {
