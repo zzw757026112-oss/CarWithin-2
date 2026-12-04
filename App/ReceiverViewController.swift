@@ -339,6 +339,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// （不管断了几秒）就要重发 0x71——仪表可能已经重启回了主界面。之前只看“断过 6 秒以上”，
     /// 关机开机只隔几秒就检测不到，App 显示已连接但仪表不显示。
     private var dashboardWiFiWasDown = false
+    /// 车机蓝牙是否连着（1.0.76）：handleAutoStart 每次状态变化时更新，供 2 秒轮询用。
+    /// 1.0.75 只在 handleAutoStart 里触发加入，但车开机时蓝牙早连上了、状态没变化，
+    /// handleAutoStart 不再被调，加入只在车关机（热点没开）时试了一次就失败了，之后再也不重试。
+    private var dashboardBluetoothConnected = false
     /// 上次尝试加入仪表 Wi-Fi 的时间（1.0.75）：避免 handleAutoStart 每次状态变化都请求加入。
     /// 注意：存储属性必须放主类里，不能放 extension（extension 里放存储属性编译报错）。
     private var lastWiFiJoinAttempt = Date.distantPast
@@ -3625,6 +3629,8 @@ extension ReceiverViewController {
 
     private func handleAutoStart(_ state: AutoStartCoordinator.State) {
         let bluetoothHit = autoStartSwitch.isOn ? state.bluetoothName : nil
+        // 1.0.76：记下车机蓝牙是否连着，供 2 秒轮询重试加入仪表 Wi-Fi 用。
+        dashboardBluetoothConnected = bluetoothHit != nil
         let wifiReady = state.wifiIPv4.map(isDashboardNetwork) ?? false
         // Wi-Fi 单独触发只对已选仪表的输出有意义，否则浏览器/车机模式会在家用网段误启动。
         let wifiHit = autoStartWiFiSwitch.isOn && wifiReady && outputMode.usesInstrumentWiFi
@@ -3719,6 +3725,11 @@ extension ReceiverViewController {
         // Wi-Fi 断了：记下断过（回来时重发 0x71）。只有开了“断开后自动停止”才 6 秒后停，
         // 并记下是自动停的（非手动停），Wi-Fi 回来后自动恢复。
         dashboardWiFiWasDown = true
+        // 1.0.76：手机没连仪表 Wi-Fi，但车机蓝牙连着（人在车边）或正在投屏，重试加入仪表 Wi-Fi。
+        // 1.0.75 只在 handleAutoStart 里触发一次——车关机时蓝牙已连、热点没开，加入失败；
+        // 车开机后蓝牙状态没变，handleAutoStart 不再被调，加入再也不重试，手机一直留在家里 Wi-Fi。
+        // 这里每 2 秒轮询都试一次（30 秒节流），车一开机热点起来就能加上。
+        if dashboardBluetoothConnected || running { joinDashboardWiFiIfNeeded() }
         guard running else { return }
         guard autoStopSwitch.isOn else { return }
         guard Date().timeIntervalSince(lastDashboardSeen) >= 6 else { return }
