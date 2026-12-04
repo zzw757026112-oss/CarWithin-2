@@ -339,6 +339,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// （不管断了几秒）就要重发 0x71——仪表可能已经重启回了主界面。之前只看“断过 6 秒以上”，
     /// 关机开机只隔几秒就检测不到，App 显示已连接但仪表不显示。
     private var dashboardWiFiWasDown = false
+    /// 上次尝试加入仪表 Wi-Fi 的时间（1.0.75）：避免 handleAutoStart 每次状态变化都请求加入。
+    /// 注意：存储属性必须放主类里，不能放 extension（extension 里放存储属性编译报错）。
+    private var lastWiFiJoinAttempt = Date.distantPast
     private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
     private let startButton = UIButton(type: .system)
     private let manualNinebotNaviButton = UIButton(type: .system)
@@ -3585,9 +3588,6 @@ extension ReceiverViewController {
         UserDefaults.standard.set(autoStartNameField.text ?? "", forKey: "autoStartBluetoothName")
         autoStart.nameFilter = autoStartNameField.text ?? ""
     }
-
-    /// 上次尝试加入仪表 Wi-Fi 的时间（1.0.75）：避免 handleAutoStart 每次状态变化都请求加入。
-    private var lastWiFiJoinAttempt = Date.distantPast
 
     /// 1.0.75：检测到车机蓝牙但手机还没连上仪表 Wi-Fi 时，主动让系统加入仪表 Wi-Fi。
     /// iOS 不会自动从“有网的 Wi-Fi”（家里）切到“没网的 Wi-Fi”（仪表热点），所以每次到车边
