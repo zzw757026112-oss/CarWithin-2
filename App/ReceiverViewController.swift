@@ -2416,6 +2416,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !waitingForNetwork { modeChanged() }
             return
         }
+        // 1.0.73 兜底：回前台时投屏在跑、但仪表没进导航模式（断电重开时 App 在后台、
+        // Wi-Fi 断开没被采样到），立刻补发 0x71 并重试，不等下一轮 2 秒轮询。
+        ensureNaviRetryIfNeeded()
         // Light/dark changes were ignored while off screen; send the current state once.
         DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
     }
@@ -3607,6 +3610,22 @@ extension ReceiverViewController {
     /// 1.0.69 只在 running 时重发 0x71，但“断开后自动停止”开着时车一关机投屏就被停了
     /// （running=false），恢复检测进不去，所以实车测失败。
     /// 区分手动停与断电停：手动停的（autoStartSuppressed）不自动恢复。
+    /// 1.0.73 兜底：投屏在跑、但仪表没进导航模式、且 0x71 重试定时器没在跑时，补发 0x71 并起重试。
+    /// 断电重开的“事件”可能漏掉（App 后台被挂起、Wi-Fi 断开那几秒没被 2 秒轮询采样到），
+    /// 这时 dashboardWiFiWasDown 是 false、上面那段不触发，仪表就一直不显示。
+    /// 按“状态”兜底：只要在跑、没进导航、定时器没跑，就补发，不依赖“观测到断线”这个事件。
+    /// startNinebotNaviIfNeeded 内部有开关守卫（开关关着就不发）；定时器在导航开了或停了时自动停。
+    /// 只在定时器没跑时才起——已经在跑的不重置，避免 2 秒一轮把它打断、3 秒重试永远等不到。
+    private func ensureNaviRetryIfNeeded() {
+        guard running,
+              !ninebotNaviOpener.isActive,
+              autoStartNaviRetryTimer == nil,
+              ninebotNaviSwitch.isOn, isNinebotOutput else { return }
+        log(CWL("仪表未进导航模式，补发 0x71 并重试"))
+        startNinebotNaviIfNeeded()
+        startNaviRetryTimer()
+    }
+
     /// 1.0.72：投屏中 Wi-Fi 断过再回来就重发 0x71（不管断了几秒）。之前要求“断过 6 秒以上”，
     /// 关机开机只隔几秒（Wi-Fi 断开不到 6 秒）就检测不到，仪表重启回了主界面、App 却不发 0x71。
     /// 断线 6 秒后自动停的逻辑不变（避免瞬时断流误停）。
@@ -3647,6 +3666,10 @@ extension ReceiverViewController {
                 startNinebotNaviIfNeeded()
                 startNaviRetryTimer()
             }
+            // 1.0.73 兜底：上面那段依赖“观测到 Wi-Fi 断过”（dashboardWiFiWasDown）。
+            // App 后台被挂起、断开那几秒没被采样到时它是 false，仪表重启了也不重发。
+            // 这里按状态兜底——只要在跑、没进导航、定时器没跑，就补发。
+            ensureNaviRetryIfNeeded()
             lastDashboardSeen = Date()
             return
         }
