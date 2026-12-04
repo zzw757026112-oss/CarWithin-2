@@ -58,8 +58,9 @@ final class ScreenCaster {
     private var encodedFrameIndex: Int64 = 0
     private var lastSubmitTime = Date.distantPast
     /// 本次推流的画质参数（开播时按 QualityRelay.current 取值，播中不变）。
-    private var streamFPS: Int32 = Self.defaultFPS
-    private var streamBitrate: UInt32 = Self.defaultBitrate
+    /// 注意：不能写 Self.defaultFPS——Swift 不允许在存储属性的初始值里引用协变的 Self。
+    private var streamFPS: Int32 = ScreenCaster.defaultFPS
+    private var streamBitrate: UInt32 = ScreenCaster.defaultBitrate
     private let inflightLock = NSLock()
     private var inflightFrames = 0
     private var loggedFirstFrame = false
