@@ -1879,6 +1879,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 waitForLocalNetwork(waitingForVehicle: false)
                 return
             }
+            // 1.0.67：九号仪表模式必须拿到仪表网段的 IP 才启动。先开 App 再开车机时，
+            // 手机还在家用 Wi-Fi 上，没有仪表网段地址，直接启动往 192.168.1.1 发 UDP
+            // 会报 errno 49（Can't assign requested address），还可能打断仪表启动
+            // （开机画面显示两次）。没拿到仪表网段 IP 就等着，等 Wi-Fi 就绪再启动。
+            if outputMode.usesInstrumentWiFi, !isDashboardNetwork(address) {
+                waitForLocalNetwork(waitingForVehicle: false)
+                return
+            }
             var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
                 ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
@@ -1975,7 +1983,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, let self else { return }
                 let address = self.localCarPlayAddress
-                if let address, address == candidate, UIApplication.shared.applicationState == .active {
+                // 1.0.67：九号仪表模式下，只认仪表网段的地址。手机在家用 Wi-Fi 上时
+                // localCarPlayAddress 也有值（家用 IP），但那不是仪表网段，认了也没用，
+                // 启动后往 192.168.1.1 发 UDP 还是 errno 49。等拿到仪表网段 IP 再继续。
+                let addressReady: Bool
+                if let address, self.outputMode.usesInstrumentWiFi {
+                    addressReady = self.isDashboardNetwork(address)
+                } else {
+                    addressReady = address != nil
+                }
+                if addressReady, let address, address == candidate, UIApplication.shared.applicationState == .active {
                     self.waitingForNetwork = false
                     self.modeControl.isEnabled = true
                     self.setEditing(true)
