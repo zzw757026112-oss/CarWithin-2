@@ -279,6 +279,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let rainChecker = RainChecker()
     /// 下雨提醒当前状态（主 App 侧）：有雨时存天气文案，无雨为 nil。镜像开播时补发给扩展。
     private var rainWeather: String?
+    /// 下雨横幅 5 秒自动消失的定时器（1.0.72）。只清画面，不清 rainWeather，
+    /// 同一场雨复查时不再重弹；雨停了才会清 rainWeather。
+    private var rainHideTimer: Timer?
     /// 限速步进器容器（1.0.35）：之前用 UIStackView 当表格配件，sizeToFit 算不出尺寸，
     /// 步进器错位、数值被挤没。改成普通 UIView + 写死 frame；数值恒为 NN km/h，宽度固定。
     private lazy var speedLimitControl: UIView = {
@@ -332,6 +335,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoStartNaviRetryTimer: Timer?
     private var autoStartLastTrigger = ""
     private var lastDashboardSeen = Date()
+    /// 仪表 Wi-Fi 是否断过（1.0.72）：上一轮采样时 Wi-Fi 不在仪表网段。Wi-Fi 断过再回来
+    /// （不管断了几秒）就要重发 0x71——仪表可能已经重启回了主界面。之前只看“断过 6 秒以上”，
+    /// 关机开机只隔几秒就检测不到，App 显示已连接但仪表不显示。
     private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
     private let startButton = UIButton(type: .system)
     private let manualNinebotNaviButton = UIButton(type: .system)
@@ -2934,7 +2940,7 @@ extension ReceiverViewController {
                 ]),
                 // 提醒功能（1.0.36）：从自动启动页移出，单独成卡，放在 CARPLAY 卡片底下。
                 // 限速图标：之前用的符号名不存在、显示为空红框，改成 gauge。
-                SettingsSection(CWL("提醒功能"), footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。下雨提醒每 5 分钟查一次高德天气预报，预报有雨时仪表顶部弹横幅；须填高德 Key（高德开放平台免费注册）。"), [
+                SettingsSection(CWL("提醒功能"), footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。下雨提醒每 5 分钟查一次高德天气预报，预报有雨时仪表顶部弹横幅、5 秒后自动消失；须填高德 Key（高德开放平台免费注册）。"), [
                     .control(CWL("手机低电量提醒"), icon: ("battery.25", .systemOrange), phoneLowBatteryAlertSwitch),
                     .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
                     .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl),
@@ -3512,17 +3518,38 @@ extension ReceiverViewController {
 
     /// 天气查完：有雨就画横幅叠到 CarPlay 画面上并通知镜像扩展，无雨就隐藏。
     /// 镜像开播时由 mirrorCastController 的开播回调补发一次当前状态（见下）。
+    /// 1.0.72：横幅 5 秒自动消失（跟低电量弹窗一样）。只在雨况变化时才弹一次——
+    /// 每 5 分钟复查仍有雨也不重弹（rainWeather 还存着，说明这场雨已经提醒过），
+    /// 雨停了再下才会再弹。
     private func applyRainResult(hasRain: Bool, weather: String) {
         if hasRain {
+            // 同一场雨已提醒过：不重弹（复查仍有雨时走到这里）。
+            guard rainWeather != weather else { return }
             rainWeather = weather
             receiver.setRainOverlay(RainDialog.render(weather: weather))
             AlertRelay.postRainShow(weather: weather)
             log(CWL("下雨提醒：今日有雨（{1}），仪表顶部已弹横幅", [weather]))
+            // 5 秒后自动消失（只清画面，不清 rainWeather，避免复查重弹）。
+            rainHideTimer?.invalidate()
+            rainHideTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+                self?.hideRainBanner()
+            }
         } else {
             rainWeather = nil
+            rainHideTimer?.invalidate()
+            rainHideTimer = nil
             receiver.setRainOverlay(nil)
             AlertRelay.postRainClear()
         }
+    }
+
+    /// 下雨横幅 5 秒自动消失（1.0.72）：只清画面，不清 rainWeather，
+    /// 同一场雨复查时不再重弹；雨停了（applyRainResult 无雨）才会清 rainWeather。
+    private func hideRainBanner() {
+        rainHideTimer?.invalidate()
+        rainHideTimer = nil
+        receiver.setRainOverlay(nil)
+        AlertRelay.postRainClear()
     }
 
     /// 车把按键开关（1.0.48）：存开关状态。关掉后车把键恢复原功能（调音量/切歌）。
@@ -3579,6 +3606,9 @@ extension ReceiverViewController {
     /// 1.0.69 只在 running 时重发 0x71，但“断开后自动停止”开着时车一关机投屏就被停了
     /// （running=false），恢复检测进不去，所以实车测失败。
     /// 区分手动停与断电停：手动停的（autoStartSuppressed）不自动恢复。
+    /// 1.0.72：投屏中 Wi-Fi 断过再回来就重发 0x71（不管断了几秒）。之前要求“断过 6 秒以上”，
+    /// 关机开机只隔几秒（Wi-Fi 断开不到 6 秒）就检测不到，仪表重启回了主界面、App 却不发 0x71。
+    /// 断线 6 秒后自动停的逻辑不变（避免瞬时断流误停）。
     private func autoStopIfDashboardLost() {
         guard outputMode.usesInstrumentWiFi else { return }
         if let address = ReceiverConfiguration.wifiIPv4Address(), isDashboardNetwork(address) {
@@ -3586,6 +3616,7 @@ extension ReceiverViewController {
             if waitingForNetwork {
                 // 正在等网络（waitForLocalNetwork 在跑），让它处理，不插手。
                 lastDashboardSeen = Date()
+                dashboardWiFiWasDown = false
                 return
             }
             if !running {
@@ -3593,17 +3624,24 @@ extension ReceiverViewController {
                    Date().timeIntervalSince(lastDashboardSeen) >= 6 {
                     // 曾因断线被自动停止，Wi-Fi 回来了：重新跑自动启动（发 0x71 + 重启 CarPlay）。
                     autoStoppedByWiFiLoss = false
+                    dashboardWiFiWasDown = false
                     log(CWL("检测到仪表 Wi-Fi 恢复，自动重新启动"))
                     beginAutoStart(trigger: CWL("仪表 Wi-Fi 恢复"))
                 } else {
                     // 空闲中（没被自动停过，或被手动停了）：刷新基准，避免旧时间戳误触发。
                     if autoStartSuppressed { autoStoppedByWiFiLoss = false }
+                    dashboardWiFiWasDown = false
                     lastDashboardSeen = Date()
                 }
                 return
             }
-            // 正在投屏：Wi-Fi 断过 6 秒以上又回来，只重发 0x71（1.0.69 保留）。
-            if Date().timeIntervalSince(lastDashboardSeen) >= 6 {
+            // 正在投屏：Wi-Fi 断过又回来（不管断了几秒），重发 0x71。
+            // 1.0.72：之前要求“断过 6 秒以上”才重发，关机开机只隔几秒（Wi-Fi 断开不到 6 秒）
+            // 就检测不到，仪表重启回了主界面、App 却不发 0x71，显示已连接但仪表不显示。
+            // 现在只要 Wi-Fi 断过再回来就重发——openNavigation 本身有守卫（已在导航模式
+            // 或正在连接就直接返回），误触发的代价很小，所以断多久都重发。
+            if dashboardWiFiWasDown {
+                dashboardWiFiWasDown = false
                 log(CWL("检测到仪表 Wi-Fi 恢复，自动重新打开导航投屏"))
                 startNinebotNaviIfNeeded()
                 startNaviRetryTimer()
@@ -3611,8 +3649,9 @@ extension ReceiverViewController {
             lastDashboardSeen = Date()
             return
         }
-        // Wi-Fi 断了：只有开了“断开后自动停止”才 6 秒后停，并记下是自动停的（非手动停），
-        // Wi-Fi 回来后自动恢复。
+        // Wi-Fi 断了：记下断过（回来时重发 0x71）。只有开了“断开后自动停止”才 6 秒后停，
+        // 并记下是自动停的（非手动停），Wi-Fi 回来后自动恢复。
+        dashboardWiFiWasDown = true
         guard running else { return }
         guard autoStopSwitch.isOn else { return }
         guard Date().timeIntervalSince(lastDashboardSeen) >= 6 else { return }

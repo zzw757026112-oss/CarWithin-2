@@ -56,9 +56,9 @@ enum RainDialog {
     }
 }
 
-/// 镜像侧下雨状态机（1.0.70）：预报有雨就一直显示顶部横幅，预报无雨就隐藏。
-/// 主 App 每 15 分钟查一次天气，有雨发 show 通知、无雨发 clear 通知；
-/// 镜像开播时主 App 补发一次当前状态（扩展刚启动可能错过之前的通知）。
+/// 镜像侧下雨状态机（1.0.70/1.0.72）：预报有雨就显示顶部横幅，5 秒后自动消失
+/// （跟低电量弹窗一样）；预报无雨就隐藏。主 App 每 5 分钟查一次天气，有雨发 show 通知、
+/// 无雨发 clear 通知；镜像开播时主 App 补发一次当前状态（扩展刚启动可能错过之前的通知）。
 /// 只在镜像投屏进行中才被调用（ScreenScaler 的帧路径）。
 final class RainWatcher {
     /// 弹窗开始显示的时刻（入场动效用）；nil 表示没在显示。
@@ -67,6 +67,8 @@ final class RainWatcher {
     private var cachedWeather: String?
 
     /// 本帧要叠加的下雨横幅，或 nil。只在帧路径上调用。
+    /// 1.0.72：横幅 5 秒自动消失（跟低电量弹窗一样）。shownSince 超过 5 秒就隐藏，
+    /// 兜底主 App 的隐藏通知（通知可能漏掉，这里按时间自己消失）。
     func dialogIfNeeded(now: Date = Date()) -> CGImage? {
         // 新触发：有雨就显示（天气文案变了就重画）。
         if let weather = AlertRelay.takeRainShow() {
@@ -79,6 +81,13 @@ final class RainWatcher {
         // 清除：预报无雨就隐藏。
         if AlertRelay.takeRainClear() {
             shownSince = nil
+            cachedImage = nil
+            cachedWeather = nil
+            return nil
+        }
+        // 5 秒自动消失：超过 5 秒就隐藏。
+        if let shownSince, now.timeIntervalSince(shownSince) >= 5 {
+            self.shownSince = nil
             cachedImage = nil
             cachedWeather = nil
             return nil
