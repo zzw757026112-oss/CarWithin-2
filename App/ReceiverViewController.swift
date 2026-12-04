@@ -338,6 +338,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 仪表 Wi-Fi 是否断过（1.0.72）：上一轮采样时 Wi-Fi 不在仪表网段。Wi-Fi 断过再回来
     /// （不管断了几秒）就要重发 0x71——仪表可能已经重启回了主界面。之前只看“断过 6 秒以上”，
     /// 关机开机只隔几秒就检测不到，App 显示已连接但仪表不显示。
+    private var dashboardWiFiWasDown = false
     private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
     private let startButton = UIButton(type: .system)
     private let manualNinebotNaviButton = UIButton(type: .system)
