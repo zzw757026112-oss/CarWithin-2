@@ -263,6 +263,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStopSwitch = UISwitch()
     private let autoRestartAfterAutoStartSwitch = UISwitch()
     private let ninebotNaviSwitch = UISwitch()
+    /// 防官方投屏抢屏开关（1.0.68）：默认关。开着时停车状态下每 10 秒重发一次 0x71，
+    /// 把仪表锁在导航模式，避免后台的九号出行抢回画面。
+    private let antiGrabSwitch = UISwitch()
+    /// 防抢屏定时器（1.0.68）：开关打开时创建，每 10 秒检查一次，停车才重发 0x71。
+    private var antiGrabTimer: Timer?
     /// 提醒开关与限速（1.0.33）：两个开关默认开；限速 35–60 km/h 可调，默认 60。
     private let phoneLowBatteryAlertSwitch = UISwitch()
     private let speedingAlertSwitch = UISwitch()
@@ -3388,6 +3393,10 @@ extension ReceiverViewController {
         autoStopSwitch.isOn = defaults.object(forKey: "autoStopOnDisconnect") as? Bool ?? true
         autoRestartAfterAutoStartSwitch.isOn = defaults.object(forKey: "autoRestartAfterAutoStart") as? Bool ?? false
         ninebotNaviSwitch.isOn = defaults.object(forKey: "autoOpenNinebotNavi") as? Bool ?? true
+        // 防抢屏开关（1.0.68）：默认关。
+        antiGrabSwitch.isOn = defaults.object(forKey: "antiGrabEnabled") as? Bool ?? false
+        // 开关恢复后同步一次定时器（之前开着的话，启动后就开始防抢屏）。
+        updateAntiGrabTimer()
         // 提醒开关与限速（1.0.33）：默认全开，限速默认 60。
         phoneLowBatteryAlertSwitch.isOn = AlertSettings.phoneLowBatteryEnabled
         speedingAlertSwitch.isOn = AlertSettings.speedingEnabled
@@ -3406,7 +3415,7 @@ extension ReceiverViewController {
         speedLimitStepper.addTarget(self, action: #selector(speedLimitStepperChanged), for: .valueChanged)
         autoStartNameField.text = defaults.string(forKey: "autoStartBluetoothName") ?? ""
         ninebotLaunchField.text = defaults.string(forKey: "ninebotLaunchURL") ?? "ninebot://"
-        [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch, autoRestartAfterAutoStartSwitch, ninebotNaviSwitch].forEach {
+        [autoStartSwitch, autoStartWiFiSwitch, autoStopSwitch, autoRestartAfterAutoStartSwitch, ninebotNaviSwitch, antiGrabSwitch].forEach {
             $0.addTarget(self, action: #selector(autoStartSettingsChanged), for: .valueChanged)
         }
         autoStartNameField.addTarget(self, action: #selector(autoStartNameChanged), for: .editingChanged)
@@ -3466,6 +3475,8 @@ extension ReceiverViewController {
         defaults.set(autoStopSwitch.isOn, forKey: "autoStopOnDisconnect")
         defaults.set(autoRestartAfterAutoStartSwitch.isOn, forKey: "autoRestartAfterAutoStart")
         defaults.set(ninebotNaviSwitch.isOn, forKey: "autoOpenNinebotNavi")
+        defaults.set(antiGrabSwitch.isOn, forKey: "antiGrabEnabled")
+        updateAntiGrabTimer()
         reloadVisibleSettings()
     }
 
@@ -3658,6 +3669,7 @@ extension ReceiverViewController {
     private func ninebotPairingSection() -> SettingsSection {
         var rows: [SettingsRow] = [
             .control(CWL("自动启动后自动打开导航投屏"), icon: ("map.fill", .systemBlue), ninebotNaviSwitch),
+            .control(CWL("防官方投屏抢屏"), icon: ("shield.fill", .systemYellow), antiGrabSwitch),
             .action(CWL("配对九号车辆"), icon: ("key", .systemBlue), detail: { [weak self] in self?.ninebotNaviOpener.pairedVehicleName }) { [unowned self] in self.pairNinebotVehicle() },
         ]
         if ninebotNaviOpener.pairedVehicleName != nil {
@@ -3669,7 +3681,7 @@ extension ReceiverViewController {
             rows.append(.action(CWL("清除残留密钥"), icon: ("exclamationmark.triangle", .systemOrange), destructive: true, detail: { [weak self] in self?.ninebotNaviOpener.staleKeyVehicleName }) { [unowned self] in self.clearNinebotStaleKey() })
         }
         rows.append(.note(ninebotNaviStatus))
-        let footer = CWL("需先配对一次：点「配对九号车辆」，扫描到车后点它，再按一下车上的 P 键。配对时选序列号名的车辆蓝牙（如 23DAB…），不要选带 🛵 的音频蓝牙。配对好后自动启动时 CarWithin 会直接让仪表打开导航投屏，不用再手动进九号 App。切回九号出行连过蓝牙导致认证失败时，直接点「一键重新配对（按 P 键）」即可，无需删除重扫。")
+        let footer = CWL("需先配对一次：点「配对九号车辆」，扫描到车后点它，再按一下车上的 P 键。配对时选序列号名的车辆蓝牙（如 23DAB…），不要选带 🛵 的音频蓝牙。配对好后自动启动时 CarWithin 会直接让仪表打开导航投屏，不用再手动进九号 App。切回九号出行连过蓝牙导致认证失败时，直接点「一键重新配对（按 P 键）」即可，无需删除重扫。防官方投屏抢屏：停车时每 10 秒重发一次 0x71，把仪表锁在导航模式，避免后台的九号出行抢回画面。")
         return SettingsSection(footer: footer, rows)
     }
 
@@ -3716,6 +3728,39 @@ extension ReceiverViewController {
     private func startNinebotNaviIfNeeded() {
         guard ninebotNaviSwitch.isOn, isNinebotOutput else { return }
         ninebotNaviOpener.openNavigation()
+    }
+
+    // MARK: 防官方投屏抢屏（1.0.68）
+
+    /// 开关变化时同步定时器：开着就创建每 10 秒的定时器，关掉就停掉。
+    /// 定时器本身不判断是否在投屏，判断在 antiGrabTick 里做（开关、运行中、九号输出、停车）。
+    private func updateAntiGrabTimer() {
+        if antiGrabSwitch.isOn {
+            startAntiGrabTimer()
+        } else {
+            stopAntiGrabTimer()
+        }
+    }
+
+    private func startAntiGrabTimer() {
+        guard antiGrabTimer == nil else { return }
+        antiGrabTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            self?.antiGrabTick()
+        }
+    }
+
+    private func stopAntiGrabTimer() {
+        antiGrabTimer?.invalidate()
+        antiGrabTimer = nil
+    }
+
+    /// 每 10 秒一次：开关开着、CarPlay 在跑、九号输出、停车（车速 0 或还没读到车速），
+    /// 就重发一次 0x71 [1] 把仪表锁在导航模式。骑行中（车速 > 0）不发，避免多余蓝牙流量。
+    private func antiGrabTick() {
+        guard antiGrabSwitch.isOn, running, isNinebotOutput else { return }
+        let speed = ninebotNaviOpener.currentSpeedKph ?? 0
+        guard speed == 0 else { return }
+        ninebotNaviOpener.reassertNavigation()
     }
 
     private func openNinebotNaviManually() {
@@ -4595,7 +4640,8 @@ final class ThanksViewController: UIViewController {
             (CWL("超速提醒：车速超过限速时仪表弹窗提醒"), true),
             (CWL("低电量提醒：手机电量低于 20% 时仪表弹窗提醒"), true),
             (CWL("锁屏重连：锁屏回来自动恢复镜像，不用重新开"), true),
-            (CWL("一键重新配对：配对断开后点一下重配（按 P 键），不用重新扫描"), true)
+            (CWL("一键重新配对：配对断开后点一下重配（按 P 键），不用重新扫描"), true),
+            (CWL("防官方投屏抢屏：停车时定期重发 0x71，把仪表锁在导航模式"), true)
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()

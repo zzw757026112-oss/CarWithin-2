@@ -127,8 +127,9 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     /// 1.0.31 开机动画延迟：认证后等 4 秒再发第一条 0x71 的定时任务。
     private var navigationDelayTask: DispatchWorkItem?
     /// 1.0.33 超速提醒：车速 0x26 轮询任务 + 状态机 + 当前车速。
+    /// currentSpeedKph 对外只读（1.0.68 防抢屏用它判断是否停车：0 或 nil 都算停车）。
     private var speedPollTask: DispatchWorkItem?
-    private var currentSpeedKph: Double?
+    private(set) var currentSpeedKph: Double?
     private lazy var speedingMonitor: SpeedingMonitor = {
         let monitor = SpeedingMonitor()
         monitor.onChange = { [weak self] speed in self?.onSpeedingChange?(speed) }
@@ -153,6 +154,19 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
         }
         begin(.projection, vehicle: vehicle)
         connectToVehicle(vehicle)
+    }
+
+    /// 防官方投屏抢屏（1.0.68）：导航已开时定期重发 0x71 [1]，把仪表锁在导航模式，
+    /// 避免后台的九号出行抢回画面。只在已认证且 phase == .active 时发，其他状态直接返回。
+    /// 注意 openNavigation() 在 phase == .active 时直接返回，所以这里单独走 send，不复用它。
+    func reassertNavigation() {
+        guard authenticated, phase == .active, purpose == .projection, wantsSession, !disconnecting else { return }
+        do {
+            try send(command: 0x71, destination: 0x23, payload: Data([1]))
+            logBLE(CWL("防抢屏：重发 0x71 [1] 保持导航"))
+        } catch {
+            logBLE(CWL("防抢屏：重发 0x71 失败：{1}", [error.localizedDescription]))
+        }
     }
 
     /// 停止导航：已认证且在开导航/导航中时先发 0x71 [0] 再断开，否则直接断开。
