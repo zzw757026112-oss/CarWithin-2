@@ -3586,6 +3586,43 @@ extension ReceiverViewController {
         autoStart.nameFilter = autoStartNameField.text ?? ""
     }
 
+    /// 上次尝试加入仪表 Wi-Fi 的时间（1.0.75）：避免 handleAutoStart 每次状态变化都请求加入。
+    private var lastWiFiJoinAttempt = Date.distantPast
+
+    /// 1.0.75：检测到车机蓝牙但手机还没连上仪表 Wi-Fi 时，主动让系统加入仪表 Wi-Fi。
+    /// iOS 不会自动从“有网的 Wi-Fi”（家里）切到“没网的 Wi-Fi”（仪表热点），所以每次到车边
+    /// 都要手动开关飞行模式/Wi-Fi。NEHotspotConfigurationManager 可以编程加入指定 SSID，
+    /// 用 App 里已存的仪表 Wi-Fi 预设（SSID + 密码）。第一次会弹系统提示让用户点“加入”，
+    /// 之后同一网络不再弹（配置已保存）。无网的热点 iOS 也会保持连接（本地流量走 Wi-Fi）。
+    /// 只在检测到车机蓝牙时触发（说明人在车边），且 30 秒内只试一次，避免反复弹提示。
+    private func joinDashboardWiFiIfNeeded() {
+        guard let preset = WiFiPresetStore.selected(), !preset.ssid.isEmpty else { return }
+        // 30 秒内只试一次。
+        guard Date().timeIntervalSince(lastWiFiJoinAttempt) >= 30 else { return }
+        lastWiFiJoinAttempt = Date()
+        let ssid = preset.ssid
+        let config: NEHotspotConfiguration
+        if preset.isOpen {
+            config = NEHotspotConfiguration(ssid: ssid)
+        } else {
+            guard let password = try? WiFiCredentials.password(for: ssid), !password.isEmpty else {
+                log(CWL("仪表 Wi-Fi“{1}”没存密码，无法自动加入", [ssid]))
+                return
+            }
+            config = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
+        }
+        // joinOnce=false：保存配置，以后自动加入。
+        config.joinOnce = false
+        log(CWL("正在加入仪表 Wi-Fi“{1}”…", [ssid]))
+        NEHotspotConfigurationManager.shared.apply(config) { [weak self] error in
+            if let error {
+                self?.log(CWL("加入仪表 Wi-Fi 失败：{1}", [error.localizedDescription]))
+            } else {
+                self?.log(CWL("已请求加入仪表 Wi-Fi“{1}”", [ssid]))
+            }
+        }
+    }
+
     private func handleAutoStart(_ state: AutoStartCoordinator.State) {
         let bluetoothHit = autoStartSwitch.isOn ? state.bluetoothName : nil
         let wifiReady = state.wifiIPv4.map(isDashboardNetwork) ?? false
@@ -3598,6 +3635,9 @@ extension ReceiverViewController {
         // 只有手机拿到仪表网段的地址才开投，避免在家里 Wi-Fi 上被蓝牙耳机之类的设备触发。
         guard let address = localCarPlayAddress, isDashboardNetwork(address) else {
             statusLabel.text = CWL("检测到{1}，正在等待仪表 Wi-Fi…", [bluetoothHit.map { CWL("车机蓝牙 {1}", [$0]) } ?? CWL("仪表 Wi-Fi")])
+            // 1.0.75：检测到车机蓝牙但 Wi-Fi 还没切过来时，主动加入仪表 Wi-Fi，
+            // 不用再手动开关飞行模式/Wi-Fi。
+            if bluetoothHit != nil { joinDashboardWiFiIfNeeded() }
             return
         }
         beginAutoStart(trigger: bluetoothHit.map { CWL("车机蓝牙 {1}", [$0]) } ?? CWL("仪表 Wi-Fi"))
