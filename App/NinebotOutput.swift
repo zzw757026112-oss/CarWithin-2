@@ -22,6 +22,7 @@ final class NinebotOutput {
     private var bmsConfiguration = ANTBMSCardConfiguration()
     private var phoneBatteryImage: CGImage?
     private var speedingImage: CGImage?
+    private var rainImage: CGImage?
 
     func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
         bmsImage = image; bmsConfiguration = configuration
@@ -43,6 +44,13 @@ final class NinebotOutput {
         queue.async { current?.setSpeedingOverlay(image) }
     }
 
+    /// Top rain banner (1.0.70), same passthrough as the speeding dialog.
+    func setRainOverlay(_ image: CGImage?) {
+        rainImage = image
+        let current = session
+        queue.async { current?.setRainOverlay(image) }
+    }
+
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, mode: Mode, onState: @escaping (String) -> Void,
@@ -50,11 +58,12 @@ final class NinebotOutput {
         stop()
         let next = Session(queue: queue, mode: mode, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
-        let overlay = bmsImage, configuration = bmsConfiguration, phoneBattery = phoneBatteryImage, speeding = speedingImage
+        let overlay = bmsImage, configuration = bmsConfiguration, phoneBattery = phoneBatteryImage, speeding = speedingImage, rain = rainImage
         queue.async {
             next.setBMSOverlay(overlay, configuration: configuration)
             next.setPhoneBatteryOverlay(phoneBattery)
             next.setSpeedingOverlay(speeding)
+            next.setRainOverlay(rain)
             next.start(localAddress, targetAddress)
         }
     }
@@ -132,6 +141,11 @@ final class NinebotOutput {
             fresh = true
         }
 
+        func setRainOverlay(_ image: CGImage?) {
+            canvas.setRainOverlay(image)
+            fresh = true
+        }
+
         init(queue: DispatchQueue, mode: Mode, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void) {
             self.queue = queue
@@ -147,8 +161,12 @@ final class NinebotOutput {
             do {
                 let videoPort = NinebotH264Packetizer.videoPort
                 let controlPort = NinebotH264Packetizer.controlPort
-                video = try NinebotUDPSocket(localIP: local, localPort: videoPort, remoteIP: target, remotePort: videoPort)
-                control = try NinebotUDPSocket(localIP: local, localPort: controlPort, remoteIP: target, remotePort: controlPort)
+                // 1.0.70（DashX 做法）：UDP socket 绑 0.0.0.0，不绑手机当时的仪表 IP。
+                // 仪表开机时 Wi-Fi 会重置、手机 IP 变了，绑死具体 IP 的 socket 就失效，
+                // send() 报 errno 49（EADDRNOTAVAIL）。绑 0.0.0.0 后 IP 变化不影响 socket，
+                // Wi-Fi 回来自动恢复。local 参数保留（调用方仍传当前 IP），仅不用于 bind。
+                video = try NinebotUDPSocket(localIP: "0.0.0.0", localPort: videoPort, remoteIP: target, remotePort: videoPort)
+                control = try NinebotUDPSocket(localIP: "0.0.0.0", localPort: controlPort, remoteIP: target, remotePort: controlPort)
                 report(sevenInch ? CWL("等待九号 7 寸仪表回应…") : CWL("等待九号仪表回应…"))
                 switch mode {
                 case .fourThreeInch: onLog(CWL("九号 4.3 寸：JPEG/RTP UDP 5012 · RTCP UDP 5013 · 480×272 · 最高 10 FPS"))

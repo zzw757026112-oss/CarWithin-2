@@ -28,7 +28,8 @@ def add(key, value): objects.append(f'{uid(key)} = {{ {value} }};'); return uid(
 sources = sorted([*root.glob('App/*.swift'), *root.glob('App/*.m'), *root.glob('App/*.c'), *(root / 'Sources/TDSCarKitCore').rglob('*.swift'), *root.glob('Sources/CTDSCarKitCrypto/*.c'),
 # 1.0.17：方向与显示模式接力（Darwin 通知）主 App 也要编一份（发的那边），
 # 扩展里是收的那边；两边各有一份静态状态，靠通知名字通信，不共享内存。
-*root.glob('Broadcast/OrientationRelay.swift'), *root.glob('Broadcast/DisplayFitRelay.swift')])
+# 1.0.70：画质档位接力同理。
+*root.glob('Broadcast/OrientationRelay.swift'), *root.glob('Broadcast/DisplayFitRelay.swift'), *root.glob('Broadcast/QualityRelay.swift')])
 refs = []; builds = []
 for path in sources:
     relative = str(path.relative_to(root))

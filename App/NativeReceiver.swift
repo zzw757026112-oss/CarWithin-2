@@ -367,6 +367,19 @@ final class NativeReceiver {
             }
         }
     }
+
+    /// Rain banner overlay (1.0.70). Same pattern as the speeding dialog,
+    /// but no ninebotCasting gate: NinebotOutput stores the image and applies
+    /// it when the session starts, so a weather check that fires before
+    /// casting still shows the banner once CarPlay starts. No vibration
+    /// (forecast, not an urgent event).
+    func setRainOverlay(_ image: CGImage?) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.ninebot.setRainOverlay(image)
+        }
+    }
+
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint]) {

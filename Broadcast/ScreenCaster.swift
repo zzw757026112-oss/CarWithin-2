@@ -20,8 +20,11 @@ final class ScreenCaster {
     // 1.1.8 实测仪表更卡——解码跟不上，改回 20fps/2Mbps）
     static let outWidth = 848
     static let outHeight = 480
-    static let fps: Int32 = 20
-    static let bitrate: UInt32 = 2_000_000
+    // 1.0.70：画质档位（QualityRelay，0 清晰 20fps/2Mbps、1 均衡 30fps/1.5Mbps、
+    // 2 流畅 25fps/800k）。开播时按当前档位取值，播中改档位下次开播生效。
+    // 默认清晰，与改档位前的参数一致。
+    static let defaultFPS: Int32 = 20
+    static let defaultBitrate: UInt32 = 2_000_000
     static let gop = 10
     static let videoPort: UInt16 = 5012
     static let controlPort: UInt16 = 5013
@@ -54,6 +57,9 @@ final class ScreenCaster {
     private var frameIndex: Int64 = 0
     private var encodedFrameIndex: Int64 = 0
     private var lastSubmitTime = Date.distantPast
+    /// 本次推流的画质参数（开播时按 QualityRelay.current 取值，播中不变）。
+    private var streamFPS: Int32 = Self.defaultFPS
+    private var streamBitrate: UInt32 = Self.defaultBitrate
     private let inflightLock = NSLock()
     private var inflightFrames = 0
     private var loggedFirstFrame = false
@@ -201,9 +207,13 @@ final class ScreenCaster {
 
         let scaler = ScreenScaler()
         self.scaler = scaler
+        // 1.0.70：按当前画质档位配编码器（开播时取值，播中改档位下次开播生效）。
+        let quality = QualityRelay.current
+        streamFPS = QualityRelay.fps(for: quality)
+        streamBitrate = QualityRelay.bitrate(for: quality)
         let encoder = ScreenEncoder()
         guard encoder.setup(width: Self.outWidth, height: Self.outHeight,
-                            fps: Self.fps, bitrate: Self.bitrate, gop: Self.gop) else {
+                            fps: streamFPS, bitrate: streamBitrate, gop: Self.gop) else {
             log.error("mirror：编码器初始化失败")
             return
         }
@@ -215,7 +225,7 @@ final class ScreenCaster {
         startPongReceive()
         startHeartbeat()
         startPacer()
-        log.info("mirror：开始推流 → \(ip):5012（848x480 @20fps 2Mbps）")
+        log.info("mirror：开始推流 → \(ip):5012（848x480 @\(streamFPS)fps \(streamBitrate / 1000)kbps，\(QualityRelay.label(for: quality))）")
     }
 
     private func startPongReceive() {
@@ -273,12 +283,12 @@ final class ScreenCaster {
 
     // MARK: - 帧管线（系统录屏队列调入）
 
-    /// 录屏每帧都到这里：节流到 20fps，背压丢帧，缩放后送编码器。
+    /// 录屏每帧都到这里：按本次推流的档位节流，背压丢帧，缩放后送编码器。
     /// 源 buffer 只在本次调用内读，不保留。
     func submitFrame(_ pixelBuffer: CVPixelBuffer) {
         if stopped || paused || dashboardIP == nil || encoder == nil { return }
         let now = Date()
-        guard now.timeIntervalSince(lastSubmitTime) >= 1.0 / 20.0 else { return }
+        guard now.timeIntervalSince(lastSubmitTime) >= 1.0 / Double(streamFPS) else { return }
         inflightLock.lock()
         let inflight = inflightFrames
         inflightLock.unlock()
@@ -290,7 +300,7 @@ final class ScreenCaster {
         inflightFrames += 1
         inflightLock.unlock()
         frameIndex &+= 1
-        encoder?.encode(scaled, presentationTime: CMTime(value: frameIndex, timescale: Self.fps))
+        encoder?.encode(scaled, presentationTime: CMTime(value: frameIndex, timescale: streamFPS))
     }
 
     private func handleEncodedFrame(_ annexB: Data, keyframe: Bool) {
@@ -300,7 +310,7 @@ final class ScreenCaster {
         guard !annexB.isEmpty, !stopped else { return }
 
         encodedFrameIndex &+= 1
-        let timestampMs = UInt32((encodedFrameIndex * 1000) / Int64(Self.fps))
+        let timestampMs = UInt32((encodedFrameIndex * 1000) / Int64(streamFPS))
         let packets = packer.packetizeFrame(annexB, timestampMs: timestampMs, isKeyframe: keyframe)
         guard !packets.isEmpty else { return }
 

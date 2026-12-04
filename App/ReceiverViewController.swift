@@ -273,6 +273,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let speedingAlertSwitch = UISwitch()
     private let speedLimitStepper = UIStepper()
     private let speedLimitValueLabel = UILabel()
+    /// 下雨提醒（1.0.70）：开关默认关，须填高德 Key 才查天气。
+    private let rainAlertSwitch = UISwitch()
+    private let gaodeKeyField = UITextField()
+    private let rainChecker = RainChecker()
+    /// 下雨提醒当前状态（主 App 侧）：有雨时存天气文案，无雨为 nil。镜像开播时补发给扩展。
+    private var rainWeather: String?
     /// 限速步进器容器（1.0.35）：之前用 UIStackView 当表格配件，sizeToFit 算不出尺寸，
     /// 步进器错位、数值被挤没。改成普通 UIView + 写死 frame；数值恒为 NN km/h，宽度固定。
     private lazy var speedLimitControl: UIView = {
@@ -309,6 +315,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let autoStart = AutoStartCoordinator()
     /// 手动停止后抑制自动启动，直到触发条件消失。
     private var autoStartSuppressed = false
+    /// 1.0.70：投屏是否因仪表 Wi-Fi 断线被“断开后自动停止”停掉（非用户手动停）。
+    /// 是的话 Wi-Fi 回来后自动恢复（重新跑自动启动）；手动停的不恢复。
+    private var autoStoppedByWiFiLoss = false
     private var autoStartInProgress = false
     /// 界面是否已经出来过（viewDidAppear 跑过）：录屏选择器只能在界面出来后弹，
     /// 启动中（view 还没进 window）就弹会闪退（1.0.30）。
@@ -346,6 +355,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let mirrorNaviButton = UIButton(type: .system)
     private let mirrorRotationControl = UISegmentedControl(items: [CWL("自动"), "90°", "180°", "270°"])
     private let mirrorDisplayModeControl = UISegmentedControl(items: [CWL("铺满"), CWL("完整"), CWL("拉伸")])
+    private let mirrorQualityControl = UISegmentedControl(items: [CWL("清晰"), CWL("均衡"), CWL("流畅")])
     /// 投屏界面记忆（UserDefaults key）：0=本机 CarPlay，1=镜像投屏。
     /// 上次关 App 时在哪个界面，下次打开还是那个界面；自动启动也跟着这个界面走。
     static let castModeKey = "carwithin.castMode"
@@ -1818,6 +1828,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if mirrorCastController.isMirroring { mirrorCastController.stopMirror() }
         if running || waitingForNetwork {
             if !autoStartInProgress { autoStartSuppressed = true }
+            autoStoppedByWiFiLoss = false
             stop(); return
         }
         if !restartingAutomatically { networkRestartCount = 0 }
@@ -1911,7 +1922,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
             if keepAliveSwitch.isOn { keepAlive.start() }
             view.endEditing(true)
-            running = true; modeControl.isEnabled = false; setEditing(false)
+            running = true; autoStoppedByWiFiLoss = false; modeControl.isEnabled = false; setEditing(false)
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
             antBMS.setReceiving(true)
             startButton.setTitle(CWL("停止 CarPlay"), for: .normal)
@@ -2917,10 +2928,12 @@ extension ReceiverViewController {
                 ]),
                 // 提醒功能（1.0.36）：从自动启动页移出，单独成卡，放在 CARPLAY 卡片底下。
                 // 限速图标：之前用的符号名不存在、显示为空红框，改成 gauge。
-                SettingsSection(CWL("提醒功能"), footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。"), [
+                SettingsSection(CWL("提醒功能"), footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。下雨提醒每 15 分钟查一次高德天气预报，预报有雨时仪表顶部弹横幅；须填高德 Key（高德开放平台免费注册）。"), [
                     .control(CWL("手机低电量提醒"), icon: ("battery.25", .systemOrange), phoneLowBatteryAlertSwitch),
                     .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
-                    .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl)
+                    .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl),
+                    .control(CWL("下雨提醒"), icon: ("cloud.rain.fill", .systemBlue), rainAlertSwitch),
+                    SettingsRow.field(CWL("高德 Key"), gaodeKeyField, placeholder: CWL("高德开放平台申请的 Key"))
                 ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
@@ -3400,6 +3413,18 @@ extension ReceiverViewController {
         // 提醒开关与限速（1.0.33）：默认全开，限速默认 60。
         phoneLowBatteryAlertSwitch.isOn = AlertSettings.phoneLowBatteryEnabled
         speedingAlertSwitch.isOn = AlertSettings.speedingEnabled
+        // 下雨提醒（1.0.70）：开关默认关；Key 存在本机，不进仓库。
+        rainAlertSwitch.isOn = RainSettings.enabled
+        gaodeKeyField.text = RainSettings.apiKey
+        gaodeKeyField.autocapitalizationType = .none
+        gaodeKeyField.autocorrectionType = .no
+        rainAlertSwitch.addTarget(self, action: #selector(rainAlertSettingsChanged), for: .valueChanged)
+        gaodeKeyField.addTarget(self, action: #selector(rainAlertSettingsChanged), for: .editingChanged)
+        // 下雨提醒（1.0.70）：开关开着且有 Key 就开始每 15 分钟查天气；有雨就弹横幅。
+        rainChecker.onResult = { [weak self] hasRain, weather in
+            self?.applyRainResult(hasRain: hasRain, weather: weather)
+        }
+        updateRainChecker()
         // 车把按键开关（1.0.48）：默认关，开了才接管车把键。
         handlebarSwitch.isOn = handlebarControl.isEnabled
         handlebarSwitch.addTarget(self, action: #selector(handlebarSettingsChanged), for: .valueChanged)
@@ -3455,6 +3480,42 @@ extension ReceiverViewController {
         reloadVisibleSettings()
     }
 
+    /// 下雨提醒开关与 Key（1.0.70）：开关与 Key 都存 UserDefaults（本机，不进仓库）。
+    /// 开关开着且有 Key 就开始查天气；关掉或 Key 清空就停查并隐藏横幅。
+    @objc private func rainAlertSettingsChanged() {
+        RainSettings.enabled = rainAlertSwitch.isOn
+        RainSettings.apiKey = gaodeKeyField.text ?? ""
+        updateRainChecker()
+        if !rainAlertSwitch.isOn || RainSettings.apiKey.isEmpty {
+            applyRainResult(hasRain: false, weather: "")
+        }
+        reloadVisibleSettings()
+    }
+
+    /// 下雨提醒启停：开关开着且有 Key 就启动 15 分钟定时查天气，否则停。
+    private func updateRainChecker() {
+        if RainSettings.enabled, !RainSettings.apiKey.isEmpty {
+            rainChecker.start()
+        } else {
+            rainChecker.stop()
+        }
+    }
+
+    /// 天气查完：有雨就画横幅叠到 CarPlay 画面上并通知镜像扩展，无雨就隐藏。
+    /// 镜像开播时由 mirrorCastController 的开播回调补发一次当前状态（见下）。
+    private func applyRainResult(hasRain: Bool, weather: String) {
+        if hasRain {
+            rainWeather = weather
+            receiver.setRainOverlay(RainDialog.render(weather: weather))
+            AlertRelay.postRainShow(weather: weather)
+            log(CWL("下雨提醒：今日有雨（{1}），仪表顶部已弹横幅", [weather]))
+        } else {
+            rainWeather = nil
+            receiver.setRainOverlay(nil)
+            AlertRelay.postRainClear()
+        }
+    }
+
     /// 车把按键开关（1.0.48）：存开关状态。关掉后车把键恢复原功能（调音量/切歌）。
     @objc private func handlebarSettingsChanged() {
         handlebarControl.isEnabled = handlebarSwitch.isOn
@@ -3503,21 +3564,37 @@ extension ReceiverViewController {
     }
 
     /// 仪表 Wi-Fi 掉线 6 秒（三次采样）后才停，避开路由切换时的瞬时断流。
-    /// 1.0.69：车辆关机再开机后自动重开导航——仪表 Wi-Fi 断线后又回来了（断过 6 秒以上），
-    /// 且正在投屏中，就自动重发 0x71 让仪表重新打开导航投屏，等同自动点“手动打开导航投屏”。
-    /// 之前只有自动启动时才重发 0x71，投屏中途车辆断电重开后仪表不显示，非得手动点一次。
-    /// 注意：断线检测不依赖“断开后自动停止”开关（开关只决定断线后要不要停掉投屏），
-    /// 所以恢复检测放在开关判断前面，开关关着也能自动重开导航。
+    /// 1.0.70（修正 1.0.69）：车辆关机再开机后自动恢复——仪表 Wi-Fi 断线后又回来了
+    /// （断过 6 秒以上），且投屏曾因断线被自动停止，就把整个自动启动流程重新跑一遍
+    /// （DashX 的 wantsSession 思路：只要不是用户手动停的，断线重连后就自动恢复）。
+    /// 1.0.69 只在 running 时重发 0x71，但“断开后自动停止”开着时车一关机投屏就被停了
+    /// （running=false），恢复检测进不去，所以实车测失败。
+    /// 区分手动停与断电停：手动停的（autoStartSuppressed）不自动恢复。
     private func autoStopIfDashboardLost() {
         guard outputMode.usesInstrumentWiFi else { return }
-        // 未运行时持续刷新基准，避免长时间空闲后一开投就按旧时间戳判停。
-        guard running || waitingForNetwork else {
-            lastDashboardSeen = Date()
-            return
-        }
         if let address = ReceiverConfiguration.wifiIPv4Address(), isDashboardNetwork(address) {
-            // Wi-Fi 回来了，且上次见到仪表已是 6 秒前（中间断过线）：车辆关机再开机了。
-            if running, Date().timeIntervalSince(lastDashboardSeen) >= 6 {
+            // Wi-Fi 在（仪表网段）。
+            if waitingForNetwork {
+                // 正在等网络（waitForLocalNetwork 在跑），让它处理，不插手。
+                lastDashboardSeen = Date()
+                return
+            }
+            if !running {
+                if autoStoppedByWiFiLoss, !autoStartSuppressed,
+                   Date().timeIntervalSince(lastDashboardSeen) >= 6 {
+                    // 曾因断线被自动停止，Wi-Fi 回来了：重新跑自动启动（发 0x71 + 重启 CarPlay）。
+                    autoStoppedByWiFiLoss = false
+                    log(CWL("检测到仪表 Wi-Fi 恢复，自动重新启动"))
+                    beginAutoStart(trigger: CWL("仪表 Wi-Fi 恢复"))
+                } else {
+                    // 空闲中（没被自动停过，或被手动停了）：刷新基准，避免旧时间戳误触发。
+                    if autoStartSuppressed { autoStoppedByWiFiLoss = false }
+                    lastDashboardSeen = Date()
+                }
+                return
+            }
+            // 正在投屏：Wi-Fi 断过 6 秒以上又回来，只重发 0x71（1.0.69 保留）。
+            if Date().timeIntervalSince(lastDashboardSeen) >= 6 {
                 log(CWL("检测到仪表 Wi-Fi 恢复，自动重新打开导航投屏"))
                 startNinebotNaviIfNeeded()
                 startNaviRetryTimer()
@@ -3525,10 +3602,13 @@ extension ReceiverViewController {
             lastDashboardSeen = Date()
             return
         }
-        // Wi-Fi 断了：只有开了“断开后自动停止”才 6 秒后停。
+        // Wi-Fi 断了：只有开了“断开后自动停止”才 6 秒后停，并记下是自动停的（非手动停），
+        // Wi-Fi 回来后自动恢复。
+        guard running else { return }
         guard autoStopSwitch.isOn else { return }
         guard Date().timeIntervalSince(lastDashboardSeen) >= 6 else { return }
         log(CWL("自动停止：仪表 Wi-Fi 已断开"))
+        autoStoppedByWiFiLoss = true
         stop()
     }
 
@@ -3586,6 +3666,8 @@ extension ReceiverViewController {
     }
 
     private func beginAutoStart(trigger: String) {
+        // 1.0.70：正在启动，之前因断线被自动停的标记清掉（恢复已在进行中）。
+        autoStoppedByWiFiLoss = false
         // 1.0.20：自动启动跟着当前界面走——在镜像界面就走镜像流程（0x71 自动发，
         // 前台时自动弹出开播选择器），不启动 CarPlay；在 CarPlay 界面走原来的 CarPlay 流程。
         // 界面有记忆（castModeKey），下次打开还是上次那个界面，所以不用再拨镜像自动启动开关。
@@ -3917,6 +3999,17 @@ extension ReceiverViewController {
         let fitHint = UILabel()
         fitHint.text = CWL("铺满裁掉两边约 9%，完整留上下黑边，拉伸略压扁。")
         fitHint.font = .preferredFont(forTextStyle: .footnote); fitHint.textColor = .secondaryLabel; fitHint.numberOfLines = 0
+        // 1.0.70：画质档位——清晰 20 FPS/2 Mbps、均衡 30 FPS/1.5 Mbps、流畅 25 FPS/800k。
+        let qualityTitle = UILabel()
+        qualityTitle.text = CWL("画质")
+        qualityTitle.font = .preferredFont(forTextStyle: .headline)
+        mirrorQualityControl.selectedSegmentIndex = mirrorCastController.quality
+        mirrorQualityControl.addTarget(self, action: #selector(mirrorQualityChanged), for: .valueChanged)
+        let qualityRow = UIStackView(arrangedSubviews: [qualityTitle, mirrorQualityControl])
+        qualityRow.axis = .vertical; qualityRow.spacing = 8
+        let qualityHint = UILabel()
+        qualityHint.text = CWL("清晰画面最清楚，流畅码率最低、Wi-Fi 差时用；播中改档位下次开播生效。")
+        qualityHint.font = .preferredFont(forTextStyle: .footnote); qualityHint.textColor = .secondaryLabel; qualityHint.numberOfLines = 0
         mirrorCard.addArrangedSubview(mirrorTitleStack)
         mirrorCard.addArrangedSubview(mirrorExplanation)
         mirrorCard.addArrangedSubview(mirrorStatusRow)
@@ -3925,6 +4018,8 @@ extension ReceiverViewController {
         mirrorCard.addArrangedSubview(rotationRow)
         mirrorCard.addArrangedSubview(fitRow)
         mirrorCard.addArrangedSubview(fitHint)
+        mirrorCard.addArrangedSubview(qualityRow)
+        mirrorCard.addArrangedSubview(qualityHint)
         mirrorCard.axis = .vertical; mirrorCard.spacing = 14
         mirrorCard.isLayoutMarginsRelativeArrangement = true
         mirrorCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
@@ -3939,6 +4034,10 @@ extension ReceiverViewController {
             self.mirrorStartButton.setTitle(mirroring ? CWL("停止镜像投屏") : CWL("开始镜像投屏"), for: .normal)
             self.mirrorStartButton.configuration?.image = UIImage(systemName: mirroring ? "stop.fill" : "play.fill")
             self.mirrorStatusLabel.text = mirroring ? CWL("正在镜像投屏") : CWL("准备就绪")
+            // 1.0.70：镜像开播了，扩展刚启动可能错过之前的下雨通知，补发一次当前状态。
+            if mirroring, let weather = self.rainWeather {
+                AlertRelay.postRainShow(weather: weather)
+            }
             // 1.0.46：锁屏断开后，App 约 3 秒后才知道广播停了（看门狗翻回 false），
             // 这时才是真正该弹选择器重连的时刻。解锁那一刻 isMirroring 还是旧的 true，
             // 在 becameActive 里试是试不成的。
@@ -4060,6 +4159,10 @@ extension ReceiverViewController {
 
     @objc private func mirrorDisplayModeChanged() {
         mirrorCastController.displayMode = mirrorDisplayModeControl.selectedSegmentIndex
+    }
+
+    @objc private func mirrorQualityChanged() {
+        mirrorCastController.quality = mirrorQualityControl.selectedSegmentIndex
     }
 
     private func pairNinebotVehicle() {
@@ -4674,7 +4777,9 @@ final class ThanksViewController: UIViewController {
             (CWL("低电量提醒：手机电量低于 20% 时仪表弹窗提醒"), true),
             (CWL("锁屏重连：锁屏回来自动恢复镜像，不用重新开"), true),
             (CWL("一键重新配对：配对断开后点一下重配（按 P 键），不用重新扫描"), true),
-            (CWL("防官方投屏抢屏：停车时定期重发 0x71，把仪表锁在导航模式"), true)
+            (CWL("防官方投屏抢屏：停车时定期重发 0x71，把仪表锁在导航模式"), true),
+            (CWL("镜像画质档位：镜像投屏加画质档位（清晰/均衡/流畅），下次开播生效"), true),
+            (CWL("下雨提醒：预报有雨时仪表顶部弹横幅（须填高德 Key）"), true)
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()

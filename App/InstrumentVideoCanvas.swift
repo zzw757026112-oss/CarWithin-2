@@ -12,9 +12,12 @@ final class InstrumentVideoCanvas {
     private var phoneBatteryOverlay: CIImage?
     /// 超速弹窗（1.0.33）：与电量弹窗同一位置、同一套合成，只在超速时显示。
     private var speedingOverlay: CIImage?
+    /// 下雨提示横幅（1.0.70）：顶部横条，只在预报有雨时显示。
+    private var rainOverlay: CIImage?
     /// 入场动效（1.0.37）：弹窗出现时刻，用于算 0.35 秒滑入进度。
     private var phoneBatteryShownAt: Date?
     private var speedingShownAt: Date?
+    private var rainShownAt: Date?
     private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     private var cachedJPEG: Data?
     private var cachedBounds: CGRect?
@@ -39,6 +42,13 @@ final class InstrumentVideoCanvas {
         cachedJPEG = nil
     }
 
+    func setRainOverlay(_ image: CGImage?) {
+        if image != nil, rainOverlay == nil { rainShownAt = Date() }
+        if image == nil { rainShownAt = nil }
+        rainOverlay = image.map { CIImage(cgImage: $0) }
+        cachedJPEG = nil
+    }
+
     func jpeg(_ image: CVPixelBuffer, in bounds: CGRect, refresh: Bool) -> Data? {
         if refresh || cachedJPEG == nil || cachedBounds != bounds {
             cachedJPEG = compositor.jpegRepresentation(of: fittedCanvas(image, in: bounds),
@@ -57,7 +67,7 @@ final class InstrumentVideoCanvas {
     }
 
     func fittedImage(_ image: CVPixelBuffer, width: Int, height: Int) throws -> CVPixelBuffer {
-        if bmsOverlay == nil, phoneBatteryOverlay == nil, speedingOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
+        if bmsOverlay == nil, phoneBatteryOverlay == nil, speedingOverlay == nil, rainOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                          [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
@@ -98,6 +108,9 @@ final class InstrumentVideoCanvas {
         }
         if let speedingOverlay {
             result = compositeDialog(speedingOverlay, over: result, in: bounds, shownAt: speedingShownAt)
+        }
+        if let rainOverlay {
+            result = compositeDialog(rainOverlay, over: result, in: bounds, shownAt: rainShownAt)
         }
         return result
     }

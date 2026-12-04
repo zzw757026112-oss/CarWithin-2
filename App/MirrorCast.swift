@@ -207,6 +207,8 @@ final class MirrorCastController: NSObject {
     static let rotationKey = "carwithin.mirror.rotation"
     /// 显示模式 UserDefaults key：0 铺满 / 1 完整 / 2 拉伸。
     static let displayModeKey = "carwithin.mirror.displayMode"
+    /// 画质档位 UserDefaults key：0 清晰 / 1 均衡 / 2 流畅。
+    static let qualityKey = "carwithin.mirror.quality"
 
     /// 当前是否在镜像（屏幕正在被录制/广播）。
     private(set) var isMirroring = false
@@ -246,14 +248,28 @@ final class MirrorCastController: NSObject {
         }
     }
 
+    /// 画质档位：0 清晰（20 FPS / 2 Mbps）/ 1 均衡（30 FPS / 1.5 Mbps）/
+    /// 2 流畅（25 FPS / 800 kbps）。改了立刻经 Darwin 通知发给扩展，
+    /// 编码器在下次开播时按新档位配，播中改档位下次开播才生效。
+    var quality: Int {
+        get { UserDefaults.standard.integer(forKey: Self.qualityKey) }
+        set {
+            let clamped = min(max(newValue, 0), 2)
+            UserDefaults.standard.set(clamped, forKey: Self.qualityKey)
+            QualityRelay.setQuality(clamped)
+        }
+    }
+
     /// 主 App 启动时调一次：开始发方向与显示模式（每 2 秒重发，扩展晚启动也能学会）。
     func startPostingRelays() {
         OrientationRelay.startPosting()
         DisplayFitRelay.startPosting()
+        QualityRelay.startPosting()
         // 把存好的方向与模式立刻发一次（startPosting 内部会读 UserDefaults 发模式；
         // 方向由 postCurrent 发当前设备方向，手动方向由 postManualRotation 发存好的值）。
         OrientationRelay.setManualRotation(rotationDegrees)
         DisplayFitRelay.setMode(displayMode)
+        QualityRelay.setQuality(quality)
     }
 
     // MARK: - 系统选择器

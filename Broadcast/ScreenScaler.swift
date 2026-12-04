@@ -48,6 +48,8 @@ final class ScreenScaler {
     private let phoneBattery = PhoneBatteryWatcher()
     /// One-shot speeding dialog (1.0.33, same rule as the main app).
     private let speeding = SpeedingWatcher()
+    /// Rain banner (1.0.70, same rule as the main app): shows while rain is forecast.
+    private let rain = RainWatcher()
 
     init() {
         // 让 UIDevice.current.orientation 可读：不调用这个，orientation 恒为 unknown。
@@ -132,7 +134,7 @@ final class ScreenScaler {
     /// (battery first, speeding on top if both fire at once). One hook here
     /// covers every scale path (vImage and CoreImage).
     private func applyAlertDialogs(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
-        applySpeedingDialog(to: applyPhoneBatteryDialog(to: dest))
+        applyRainDialog(to: applySpeedingDialog(to: applyPhoneBatteryDialog(to: dest)))
     }
 
     /// Draws the one-shot low-battery dialog over the scaled frame, if showing.
@@ -149,6 +151,13 @@ final class ScreenScaler {
     private func applySpeedingDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
         guard let dest, let dialog = speeding.dialogIfNeeded() else { return dest }
         return drawDialog(dialog, on: dest, elapsed: speeding.shownElapsed())
+    }
+
+    /// Draws the rain banner over the scaled frame, if showing (1.0.70).
+    /// Same full-frame 848x480 CGContext draw as the other dialogs.
+    private func applyRainDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
+        guard let dest, let dialog = rain.dialogIfNeeded() else { return dest }
+        return drawDialog(dialog, on: dest, elapsed: rain.shownElapsed())
     }
 
     /// Draws a full-frame 848x480 dialog image upright onto the BGRA dest buffer.

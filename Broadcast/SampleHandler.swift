@@ -30,6 +30,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
         // 完整显示接力：App 发 Darwin 通知告诉扩展用户开了完整显示
         //（扩展自己读不到 App 的设置），越早订阅越好。1.3.7 新增。
         DisplayFitRelay.startObserving()
+        // 画质档位接力：App 发 Darwin 通知告诉扩展用户选了哪档画质
+        //（扩展自己读不到 App 的设置），越早订阅越好。1.0.70 新增。
+        QualityRelay.startObserving()
     }
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {

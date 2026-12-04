@@ -42,6 +42,13 @@ enum AlertRelay {
     static func postBatterySwitch(enabled: Bool) { post("\(batterySwitchPrefix).\(enabled ? 1 : 0)") }
     /// 镜像开播时补发一次当前开关状态（扩展刚启动可能错过之前的变更通知）。
     static func postBatterySwitchCurrent() { postBatterySwitch(enabled: AlertSettings.phoneLowBatteryEnabled) }
+
+    static let rainPrefix = "com.hanlinzhou.carwithin.rain"
+    /// 下雨预报：名字里带天气文案，如 ...rain.show.小雨（扩展侧据此渲染横幅）。
+    /// 天气文案可能含中文，Darwin 通知名字支持 UTF-8，直接拼。
+    static func postRainShow(weather: String) { post("\(rainPrefix).show.\(weather)") }
+    /// 雨停/预报无雨：让扩展侧隐藏横幅。
+    static func postRainClear() { post("\(rainPrefix).clear") }
 }
 
 /// 超速弹窗：与手机低电量提醒同一套形式（全帧 848×480、居中卡片、5 秒自动消失），

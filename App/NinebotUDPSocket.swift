@@ -114,10 +114,13 @@ enum NinebotSocketError: LocalizedError {
     case shortWrite(expected: Int, actual: Int)
     case closed
 
-    /// 发送缓冲区满或对端端口暂不可达，丢弃当前数据即可，不需要结束会话
+    /// 发送缓冲区满或对端端口暂不可达，丢弃当前数据即可，不需要结束会话。
+    /// 1.0.70（DashX 做法）：EADDRNOTAVAIL（errno 49）也算临时错误——仪表开机时 Wi-Fi
+    /// 重置、手机掉出仪表网络，send() 会报 49；当作临时错误只丢帧不停输出，Wi-Fi 回来
+    /// 自动恢复（配合 0.0.0.0 绑定，socket 本身不失效）。
     var isTransient: Bool {
         guard case .operation(_, let code) = self else { return false }
-        return code == EAGAIN || code == EWOULDBLOCK || code == ENOBUFS || code == EINTR || code == ECONNREFUSED
+        return code == EAGAIN || code == EWOULDBLOCK || code == ENOBUFS || code == EINTR || code == ECONNREFUSED || code == EADDRNOTAVAIL
     }
 
     var errorDescription: String? {

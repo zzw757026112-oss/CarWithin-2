@@ -74,11 +74,16 @@ enum AlertRelay {
 
     static let speedingPrefix = "com.hanlinzhou.carwithin.speeding"
     static let batterySwitchPrefix = "com.hanlinzhou.carwithin.alerts.battery"
+    static let rainPrefix = "com.hanlinzhou.carwithin.rain"
 
     /// 待处理的超速触发事件（车速，限速）。SpeedingWatcher 每帧取一次，取走即清。
     private static var pendingShow: (kph: Int, limit: Int)?
     /// 待处理的超速清除事件（车速回落，重新武装）。取走即清。
     private static var pendingClear = false
+    /// 待处理的下雨触发事件（天气文案，如“小雨”）。RainWatcher 每帧取一次，取走即清。
+    private static var pendingRainShow: String?
+    /// 待处理的下雨清除事件（预报无雨）。取走即清。
+    private static var pendingRainClear = false
     /// 手机低电量提醒开关的最新状态（默认开）。主 App 在开关变化与镜像开播时补发。
     private static var _batteryEnabled = true
 
@@ -133,6 +138,24 @@ enum AlertRelay {
             log.info("电量提醒开关接力：\(enabled ? "开" : "关")")
             return
         }
+        // 下雨触发：...rain.show.<天气文案>（如 小雨）
+        if name.hasPrefix(rainPrefix + ".show.") {
+            let weather = String(name.dropFirst((rainPrefix + ".show.").count))
+            guard !weather.isEmpty else { return }
+            lock.lock()
+            pendingRainShow = weather
+            lock.unlock()
+            log.info("下雨接力：主 App 说今日有雨（\(weather)）")
+            return
+        }
+        // 下雨清除：...rain.clear
+        if name == rainPrefix + ".clear" {
+            lock.lock()
+            pendingRainClear = true
+            lock.unlock()
+            log.info("下雨接力：预报无雨，隐藏横幅")
+            return
+        }
         // 其他 Darwin 通知：与提醒无关，直接忽略。
     }
 
@@ -149,6 +172,22 @@ enum AlertRelay {
         lock.lock(); defer { lock.unlock() }
         let clear = pendingClear
         pendingClear = false
+        return clear
+    }
+
+    /// 取走待处理的下雨触发事件（天气文案，没有则返回 nil）。只在帧路径上调用。
+    static func takeRainShow() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        let show = pendingRainShow
+        pendingRainShow = nil
+        return show
+    }
+
+    /// 取走待处理的下雨清除事件。只在帧路径上调用。
+    static func takeRainClear() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let clear = pendingRainClear
+        pendingRainClear = false
         return clear
     }
 }
