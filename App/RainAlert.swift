@@ -2,7 +2,7 @@ import CoreLocation
 import Foundation
 import UIKit
 
-/// 下雨天气提醒（1.0.70）：高德天气 API，每 15 分钟查一次，预报有雨时仪表顶部弹提示。
+/// 下雨天气提醒（1.0.70）：高德天气 API，每 5 分钟查一次，预报有雨时仪表顶部弹提示。
 /// 需要用户去高德开放平台注册免费 Key 填进来；没 Key 或开关关着就不查。
 /// 定位用自带的 CLLocationManager（App 已为读 Wi-Fi SSID 要过定位权限），
 /// 拿不到定位时用驻马店兜底。
@@ -78,7 +78,7 @@ enum RainDialog {
     }
 }
 
-/// 天气检查器：每 15 分钟查一次高德天气预报（预报接口，extensions=all）。
+/// 天气检查器：每 5 分钟查一次高德天气预报（预报接口，extensions=all）。
 /// 流程：定位 → 逆地理编码拿城市名 → 调高德天气接口 → 看今天白天/夜里天气含不含“雨”。
 /// 定位拿不到（没权限/超时 10 秒）就用驻马店兜底。结果经 onResult 回主线程。
 final class RainChecker: NSObject, CLLocationManagerDelegate {
@@ -95,11 +95,11 @@ final class RainChecker: NSObject, CLLocationManagerDelegate {
         locationManager.delegate = self
     }
 
-    /// 开始：立刻查一次，之后每 15 分钟查一次。
+    /// 开始：立刻查一次，之后每 5 分钟查一次。
     func start() {
         stop()
         check()
-        timer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 5 * 60, repeats: true) { [weak self] _ in
             self?.check()
         }
     }

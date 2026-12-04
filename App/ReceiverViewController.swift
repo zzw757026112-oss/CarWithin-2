@@ -2928,7 +2928,7 @@ extension ReceiverViewController {
                 ]),
                 // 提醒功能（1.0.36）：从自动启动页移出，单独成卡，放在 CARPLAY 卡片底下。
                 // 限速图标：之前用的符号名不存在、显示为空红框，改成 gauge。
-                SettingsSection(CWL("提醒功能"), footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。下雨提醒每 15 分钟查一次高德天气预报，预报有雨时仪表顶部弹横幅；须填高德 Key（高德开放平台免费注册）。"), [
+                SettingsSection(CWL("提醒功能"), footer: CWL("手机电量低于 20% 或车速超过限速时，仪表上弹个弹窗、手机震一下，弹窗 5 秒后自动消失。车速走车载蓝牙 0x26。下雨提醒每 5 分钟查一次高德天气预报，预报有雨时仪表顶部弹横幅；须填高德 Key（高德开放平台免费注册）。"), [
                     .control(CWL("手机低电量提醒"), icon: ("battery.25", .systemOrange), phoneLowBatteryAlertSwitch),
                     .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
                     .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl),
@@ -3423,7 +3423,7 @@ extension ReceiverViewController {
         gaodeKeyField.autocorrectionType = .no
         rainAlertSwitch.addTarget(self, action: #selector(rainAlertSettingsChanged), for: .valueChanged)
         gaodeKeyField.addTarget(self, action: #selector(rainAlertSettingsChanged), for: .editingChanged)
-        // 下雨提醒（1.0.70）：开关开着且有 Key 就开始每 15 分钟查天气；有雨就弹横幅。
+        // 下雨提醒（1.0.70）：开关开着且有 Key 就开始每 5 分钟查天气；有雨就弹横幅。
         rainChecker.onResult = { [weak self] hasRain, weather in
             self?.applyRainResult(hasRain: hasRain, weather: weather)
         }
@@ -3495,7 +3495,7 @@ extension ReceiverViewController {
         reloadVisibleSettings()
     }
 
-    /// 下雨提醒启停：开关开着且有 Key 就启动 15 分钟定时查天气，否则停。
+    /// 下雨提醒启停：开关开着且有 Key 就启动 5 分钟定时查天气，否则停。
     private func updateRainChecker() {
         if RainSettings.enabled, !RainSettings.apiKey.isEmpty {
             rainChecker.start()
