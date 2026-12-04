@@ -2933,7 +2933,10 @@ extension ReceiverViewController {
                     .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
                     .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl),
                     .control(CWL("下雨提醒"), icon: ("cloud.rain.fill", .systemBlue), rainAlertSwitch),
-                    SettingsRow.field(CWL("高德 Key"), gaodeKeyField, placeholder: CWL("高德开放平台申请的 Key"))
+                    SettingsRow.field(CWL("高德 Key"), gaodeKeyField, placeholder: CWL("高德开放平台申请的 Key")),
+                    // 1.0.70：获取高德 Key 入口（DashX 同款做法）：点一下跳到高德开放平台控制台，
+                    // 注册并创建一个“Web 服务” Key，复制回来粘到上面那行。天气接口用 Web 服务 Key。
+                    .externalLink(CWL("获取高德 Key"), icon: ("link", .systemBlue)) { UIApplication.shared.open(URL(string: "https://console.amap.com/dev/key/app")!) }
                 ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
