@@ -1939,6 +1939,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
+            // 1.0.71：手动启动也要发 0x71 开导航（之前只有自动启动发，手动停→手动开后
+            // App 显示已连接但仪表不显示，须手动点「手动打开导航投屏」才显示）。
+            // startNinebotNaviIfNeeded 内部有开关守卫（九号输出且开关开着才发），
+            // 重试定时器在导航开了或 CarPlay 停了时自动停。
+            startNinebotNaviIfNeeded()
+            startNaviRetryTimer()
             watchStartupAddress(address)
             return
         }
@@ -3615,21 +3621,24 @@ extension ReceiverViewController {
         stop()
     }
 
-    /// 防断电重开（1.0.69）：仪表 Wi-Fi 恢复后重发 0x71 的重试定时器。
-    /// 车刚通电时 BLE 未就绪，首次 0x71 可能发不出去，每 3 秒重试一次，最多 10 次（30 秒），
-    /// 直到仪表确认导航已开（isActive）或 CarPlay 停掉为止。与 beginAutoStart 里的重试同款。
+    /// 防断电重开（1.0.69/1.0.71）：仪表 Wi-Fi 恢复后重发 0x71 的重试定时器。
+    /// 车刚通电时 BLE 未就绪，首次 0x71 可能发不出去，每 3 秒重试一次，
+    /// 直到仪表确认导航已开（isActive）或 CarPlay 停掉为止。
+    /// 1.0.71：去掉 10 次上限——仪表通电后 BLE 就绪可能超过 30 秒，10 次一到定时器停了，
+    /// 之后再也没人发 0x71，App 显示已连接但仪表不显示（实车测 1.0.70 断电重开仍失败）。
+    /// 现在只要 CarPlay 在跑且导航没开就一直重试，跟手动点「手动打开导航投屏」一个效果。
     private func startNaviRetryTimer() {
         autoStartNaviRetryTimer?.invalidate()
         var naviRetries = 0
         let naviTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
-            if self.ninebotNaviOpener.isActive || naviRetries >= 10 || !self.running {
+            if self.ninebotNaviOpener.isActive || !self.running {
                 timer.invalidate()
                 if self.autoStartNaviRetryTimer === timer { self.autoStartNaviRetryTimer = nil }
                 return
             }
             naviRetries += 1
-            self.log(CWL("自动开导航投屏重试 {1}/10", [String(naviRetries)]))
+            self.log(CWL("自动开导航投屏重试 {1}", [String(naviRetries)]))
             self.startNinebotNaviIfNeeded()
         }
         autoStartNaviRetryTimer = naviTimer
@@ -3721,24 +3730,12 @@ extension ReceiverViewController {
             self.toggleReceiver()
             self.autoStartInProgress = false
             self.startNinebotNaviIfNeeded()
-            // 1.0.16：自动开导航投屏可能因车机 BLE 未就绪而失败（首次 0x71 发出去车收不到，
+            // 1.0.16/1.0.71：自动开导航投屏可能因车机 BLE 未就绪而失败（首次 0x71 发出去车收不到，
             // 无 ACK、10 秒超时后 CarPlay 照常启动但仪表不显示）。CarPlay 启动后继续每 3 秒
-            // 重试一次开导航，直到仪表确认（isActive）或重试 10 次（30 秒）为止，用户再也
-            // 不用每次手动点「手动打开导航投屏」。
-            self.autoStartNaviRetryTimer?.invalidate()
-            var naviRetries = 0
-            let naviTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] timer in
-                guard let self else { timer.invalidate(); return }
-                if self.ninebotNaviOpener.isActive || naviRetries >= 10 || !self.running {
-                    timer.invalidate()
-                    if self.autoStartNaviRetryTimer === timer { self.autoStartNaviRetryTimer = nil }
-                    return
-                }
-                naviRetries += 1
-                self.log(CWL("自动开导航投屏重试 {1}/10", [String(naviRetries)]))
-                self.startNinebotNaviIfNeeded()
-            }
-            self.autoStartNaviRetryTimer = naviTimer
+            // 重试一次开导航，直到仪表确认（isActive）或 CarPlay 停掉为止（1.0.71 起不限 10 次，
+            // 仪表 BLE 就绪慢也不怕），用户再也不用每次手动点「手动打开导航投屏」。
+            // toggleReceiver 里已经起了重试定时器，这里再调一次是幂等的（先停掉旧的再起新的）。
+            self.startNaviRetryTimer()
             // 首次启动的会话仪表不显示（须手动停一次再开才显示），自动重开一次。
             // 等 5 秒让首次会话建好，再重开，重开后仪表即显示。
             // 默认关闭；只在设置「自动启动」里开启「自动启动后自动重开一次」时才重开。
