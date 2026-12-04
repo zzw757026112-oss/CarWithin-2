@@ -3631,6 +3631,12 @@ extension ReceiverViewController {
     /// 断线 6 秒后自动停的逻辑不变（避免瞬时断流误停）。
     private func autoStopIfDashboardLost() {
         guard outputMode.usesInstrumentWiFi else { return }
+        // 1.0.74：兜底放最前面，不依赖 Wi-Fi 状态——0x71 走蓝牙，跟 Wi-Fi 没关系。
+        // 1.0.72/1.0.73 的补发都卡在“手机得先连上仪表 Wi-Fi”这个条件上（Wi-Fi 在的分支里），
+        // 但关机开机后手机经常连不上仪表 Wi-Fi（一直“正在连接”，得手动开关一次才连上），
+        // 于是 Wi-Fi 在的分支永远进不去，0x71 一次也不发。放前面每 2 秒都检查一次，
+        // 只要在跑、没进导航、定时器没跑，就补发——Wi-Fi 连上后画面自然就出来了。
+        ensureNaviRetryIfNeeded()
         if let address = ReceiverConfiguration.wifiIPv4Address(), isDashboardNetwork(address) {
             // Wi-Fi 在（仪表网段）。
             if waitingForNetwork {
@@ -3666,10 +3672,7 @@ extension ReceiverViewController {
                 startNinebotNaviIfNeeded()
                 startNaviRetryTimer()
             }
-            // 1.0.73 兜底：上面那段依赖“观测到 Wi-Fi 断过”（dashboardWiFiWasDown）。
-            // App 后台被挂起、断开那几秒没被采样到时它是 false，仪表重启了也不重发。
-            // 这里按状态兜底——只要在跑、没进导航、定时器没跑，就补发。
-            ensureNaviRetryIfNeeded()
+            // 1.0.73 兜底已移到 autoStopIfDashboardLost() 开头（不依赖 Wi-Fi 状态），这里不再重复调。
             lastDashboardSeen = Date()
             return
         }
