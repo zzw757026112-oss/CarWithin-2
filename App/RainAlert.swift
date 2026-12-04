@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import Security
 import UIKit
 
 /// 下雨天气提醒（1.0.70）：高德天气 API，每 5 分钟查一次，预报有雨时仪表顶部弹提示。
@@ -10,10 +11,62 @@ enum RainSettings {
     static let apiKeyKey = "rainAlertGaodeKey"
     static let enabledKey = "rainAlertEnabled"
 
-    /// 高德开放平台免费 Key（只存本机 UserDefaults，不进仓库）。
+    /// 高德开放平台免费 Key：存在本机钥匙串（加密），不进仓库。
+    /// 旧版存在 UserDefaults 的 Key 首次读取时自动迁进钥匙串并删掉明文。
     static var apiKey: String {
-        get { UserDefaults.standard.string(forKey: apiKeyKey) ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: apiKeyKey) }
+        get {
+            if let key = keychainLoad(), !key.isEmpty { return key }
+            let legacy = UserDefaults.standard.string(forKey: apiKeyKey) ?? ""
+            if !legacy.isEmpty {
+                keychainSave(legacy)
+                UserDefaults.standard.removeObject(forKey: apiKeyKey)
+                return legacy
+            }
+            return ""
+        }
+        set {
+            if newValue.isEmpty { keychainDelete() } else { keychainSave(newValue) }
+            UserDefaults.standard.removeObject(forKey: apiKeyKey)
+        }
+    }
+
+    /// 钥匙串条目：锁屏后首次解锁前仍可读（AfterFirstUnlock），锁屏回来继续查天气不受影响。
+    private static let keychainService = "carwithin.gaode"
+    private static let keychainAccount = "amapKey"
+
+    private static func keychainQuery() -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: keychainService,
+         kSecAttrAccount as String: keychainAccount]
+    }
+
+    private static func keychainLoad() -> String? {
+        var query = keychainQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let key = String(data: data, encoding: .utf8) else { return nil }
+        return key
+    }
+
+    private static func keychainSave(_ key: String) {
+        guard let data = key.data(using: .utf8) else { return }
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        if SecItemUpdate(keychainQuery() as CFDictionary, attributes as CFDictionary) == errSecItemNotFound {
+            var add = keychainQuery()
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            SecItemAdd(add as CFDictionary, nil)
+        }
+    }
+
+    private static func keychainDelete() {
+        SecItemDelete(keychainQuery() as CFDictionary)
     }
 
     /// 下雨提醒开关，默认关（要填 Key 才有用）。
@@ -107,6 +160,28 @@ final class RainChecker: NSObject, CLLocationManagerDelegate {
     func stop() {
         timer?.invalidate()
         timer = nil
+    }
+
+    /// 验证一个 Key 是否有效（1.0.77，供设置页“保存并验证 Key”用）：用该 Key 调一次
+    /// 高德天气预报（驻马店），status == "1" 即有效。回调在主线程：(有效, 网络是否通)；
+    /// 网络不通时 valid 为 false、reachable 为 false，别当成 Key 无效。
+    static func validateKey(_ key: String, completion: @escaping (_ valid: Bool, _ reachable: Bool) -> Void) {
+        let city = RainSettings.fallbackCity
+        guard let encodedCity = city.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://restapi.amap.com/v3/weather/weatherInfo?key=\(key)&city=\(encodedCity)&extensions=all&output=json") else {
+            completion(false, true)
+            return
+        }
+        URLSession.shared.dataTask(with: url) { data, _, error in
+            let reachable = error == nil
+            let valid: Bool = {
+                guard let data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      (json["status"] as? String) == "1" else { return false }
+                return true
+            }()
+            DispatchQueue.main.async { completion(valid, reachable) }
+        }.resume()
     }
 
     func check() {

@@ -275,7 +275,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let speedLimitValueLabel = UILabel()
     /// 下雨提醒（1.0.70）：开关默认关，须填高德 Key 才查天气。
     private let rainAlertSwitch = UISwitch()
-    private let gaodeKeyField = UITextField()
+    /// 高德 Key 设置卡（1.0.77）：平时折叠只露一行状态，点开可粘贴、保存并验证、清除。
+    /// Key 存在本机钥匙串（RainSettings），卡片自己管展开状态与显示，设置页重建时重挂载即可。
+    private lazy var gaodeKeyCard: GaodeKeyCardView = {
+        let card = GaodeKeyCardView()
+        card.onKeyChanged = { [weak self] in self?.gaodeKeyChanged() }
+        return card
+    }()
     private let rainChecker = RainChecker()
     /// 下雨提醒当前状态（主 App 侧）：有雨时存天气文案，无雨为 nil。镜像开播时补发给扩展。
     private var rainWeather: String?
@@ -2956,10 +2962,10 @@ extension ReceiverViewController {
                     .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
                     .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl),
                     .control(CWL("下雨提醒"), icon: ("cloud.rain.fill", .systemBlue), rainAlertSwitch),
-                    SettingsRow.field(CWL("高德 Key"), gaodeKeyField, placeholder: CWL("高德开放平台申请的 Key")),
-                    // 1.0.70：获取高德 Key 入口（DashX 同款做法）：点一下跳到高德开放平台控制台，
-                    // 注册并创建一个“Web 服务” Key，复制回来粘到上面那行。天气接口用 Web 服务 Key。
-                    .externalLink(CWL("获取高德 Key"), icon: ("link", .systemBlue)) { UIApplication.shared.open(URL(string: "https://console.amap.com/dev/key/app")!) }
+                    // 1.0.77：高德 Key 改成可折叠卡片（平时只露一行“已配置/未配置”状态），
+                    // 替换 1.0.70 的明文输入框 + “获取高德 Key”链接：Key 不再明文显示，
+                    // 展开后可粘贴新 Key、保存并验证、清除，附三步注册说明与控制台入口。
+                    SettingsRow.view(gaodeKeyCard)
                 ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
@@ -3439,13 +3445,9 @@ extension ReceiverViewController {
         // 提醒开关与限速（1.0.33）：默认全开，限速默认 60。
         phoneLowBatteryAlertSwitch.isOn = AlertSettings.phoneLowBatteryEnabled
         speedingAlertSwitch.isOn = AlertSettings.speedingEnabled
-        // 下雨提醒（1.0.70）：开关默认关；Key 存在本机，不进仓库。
+        // 下雨提醒（1.0.70）：开关默认关；Key 由高德 Key 卡片管，存在本机钥匙串，不进仓库。
         rainAlertSwitch.isOn = RainSettings.enabled
-        gaodeKeyField.text = RainSettings.apiKey
-        gaodeKeyField.autocapitalizationType = .none
-        gaodeKeyField.autocorrectionType = .no
         rainAlertSwitch.addTarget(self, action: #selector(rainAlertSettingsChanged), for: .valueChanged)
-        gaodeKeyField.addTarget(self, action: #selector(rainAlertSettingsChanged), for: .editingChanged)
         // 下雨提醒（1.0.70）：开关开着且有 Key 就开始每 5 分钟查天气；有雨就弹横幅。
         rainChecker.onResult = { [weak self] hasRain, weather in
             self?.applyRainResult(hasRain: hasRain, weather: weather)
@@ -3506,16 +3508,23 @@ extension ReceiverViewController {
         reloadVisibleSettings()
     }
 
-    /// 下雨提醒开关与 Key（1.0.70）：开关与 Key 都存 UserDefaults（本机，不进仓库）。
-    /// 开关开着且有 Key 就开始查天气；关掉或 Key 清空就停查并隐藏横幅。
+    /// 下雨提醒开关（1.0.70）：开关存 UserDefaults，Key 由高德 Key 卡片管（本机钥匙串，不进仓库）。
+    /// 开关开着且有 Key 就开始查天气；关掉就停查并隐藏横幅。
     @objc private func rainAlertSettingsChanged() {
         RainSettings.enabled = rainAlertSwitch.isOn
-        RainSettings.apiKey = gaodeKeyField.text ?? ""
         updateRainChecker()
         if !rainAlertSwitch.isOn || RainSettings.apiKey.isEmpty {
             applyRainResult(hasRain: false, weather: "")
         }
         reloadVisibleSettings()
+    }
+
+    /// 高德 Key 卡片回调（1.0.77）：Key 保存/清除后重启或停止天气检查；Key 清了就隐藏横幅。
+    private func gaodeKeyChanged() {
+        updateRainChecker()
+        if RainSettings.apiKey.isEmpty {
+            applyRainResult(hasRain: false, weather: "")
+        }
     }
 
     /// 下雨提醒启停：开关开着且有 Key 就启动 5 分钟定时查天气，否则停。
@@ -4821,6 +4830,289 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
     }
 }
 
+/// 高德地图 Key 设置卡（1.0.77）：平时折叠，只显示一行状态；点一下展开，可粘贴新 Key、
+/// 保存并验证、清除，并附三步注册说明与控制台入口。Key 脱敏显示（前 4 + **** + 后 4），
+/// 展开状态存 UserDefaults（默认折叠），Key 本体存钥匙串（RainSettings）。
+/// 卡片是设置页共享的视图对象：设置页重建时会被重挂载到新 cell，didMoveToSuperview 里刷新状态。
+final class GaodeKeyCardView: UIView {
+    /// Key 保存或清除后回调，主屏据此重启/停止天气检查。
+    var onKeyChanged: (() -> Void)?
+
+    private let expandedKey = "gaodeKeyCardExpanded"
+    private var isExpanded: Bool {
+        get { UserDefaults.standard.object(forKey: expandedKey) as? Bool ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: expandedKey) }
+    }
+
+    private let keyIcon = UIImageView()
+    private let titleLabel = UILabel()
+    private let statusLabel = UILabel()
+    private let chevron = UIImageView()
+    private let bodyStack = UIStackView()
+    private let keyField = UITextField()
+    private let eyeButton = UIButton(type: .system)
+    private let saveButton = UIButton(type: .system)
+    private let clearButton = UIButton(type: .system)
+    private let messageLabel = UILabel()
+    private var validating = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        buildViews()
+        refresh()
+        updateButtons()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        guard superview != nil else { return }
+        refresh()
+    }
+
+    /// 从当前保存的 Key 刷新头部状态与展开/折叠（设置页重建重挂载时调用）。
+    func refresh() {
+        let key = RainSettings.apiKey
+        if key.isEmpty {
+            statusLabel.text = CWL("未配置")
+            statusLabel.textColor = .secondaryLabel
+        } else {
+            statusLabel.text = CWL("已配置（{1}）", [maskedKey(key)])
+            statusLabel.textColor = .systemGreen
+        }
+        bodyStack.isHidden = !isExpanded
+        chevron.transform = isExpanded ? CGAffineTransform(rotationAngle: .pi) : .identity
+    }
+
+    private func maskedKey(_ key: String) -> String {
+        guard key.count > 8 else { return "****" }
+        return "\(key.prefix(4))****\(key.suffix(4))"
+    }
+
+    private func buildViews() {
+        keyIcon.image = UIImage(systemName: "key.fill")
+        keyIcon.tintColor = .systemPurple
+        keyIcon.contentMode = .scaleAspectFit
+        keyIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            keyIcon.widthAnchor.constraint(equalToConstant: 22),
+            keyIcon.heightAnchor.constraint(equalToConstant: 22)
+        ])
+        titleLabel.text = CWL("高德地图 Key")
+        titleLabel.font = .systemFont(ofSize: 17, weight: .bold)
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusLabel.font = .systemFont(ofSize: 15)
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        chevron.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+        chevron.tintColor = .systemPurple
+        chevron.contentMode = .scaleAspectFit
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            chevron.widthAnchor.constraint(equalToConstant: 16),
+            chevron.heightAnchor.constraint(equalToConstant: 16)
+        ])
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let headerStack = UIStackView(arrangedSubviews: [keyIcon, titleLabel, spacer, statusLabel, chevron])
+        headerStack.axis = .horizontal
+        headerStack.spacing = 10
+        headerStack.alignment = .center
+        headerStack.isAccessibilityElement = true
+        headerStack.accessibilityLabel = CWL("高德地图 Key")
+        headerStack.accessibilityTraits = .button
+        headerStack.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggleExpanded)))
+
+        keyField.placeholder = CWL("粘贴您的高德地图 Key")
+        keyField.isSecureTextEntry = true
+        keyField.autocapitalizationType = .none
+        keyField.autocorrectionType = .no
+        keyField.smartQuotesType = .no
+        keyField.smartDashesType = .no
+        keyField.spellCheckingType = .no
+        keyField.clearButtonMode = .whileEditing
+        keyField.font = .preferredFont(forTextStyle: .body)
+        keyField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        keyField.addTarget(self, action: #selector(fieldChanged), for: .editingChanged)
+        eyeButton.setImage(UIImage(systemName: "eye.slash"), for: .normal)
+        eyeButton.tintColor = .secondaryLabel
+        eyeButton.setContentHuggingPriority(.required, for: .horizontal)
+        eyeButton.addTarget(self, action: #selector(eyeTapped), for: .touchUpInside)
+        let fieldRow = UIStackView(arrangedSubviews: [keyField, eyeButton])
+        fieldRow.axis = .horizontal
+        fieldRow.spacing = 8
+        fieldRow.alignment = .center
+        fieldRow.isLayoutMarginsRelativeArrangement = true
+        fieldRow.layoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 8)
+        let fieldContainer = UIView()
+        fieldContainer.backgroundColor = .secondarySystemBackground
+        fieldContainer.layer.cornerRadius = 10
+        fieldContainer.layer.cornerCurve = .continuous
+        fieldContainer.translatesAutoresizingMaskIntoConstraints = false
+        fieldContainer.addSubview(fieldRow)
+        fieldRow.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            fieldRow.leadingAnchor.constraint(equalTo: fieldContainer.leadingAnchor),
+            fieldRow.trailingAnchor.constraint(equalTo: fieldContainer.trailingAnchor),
+            fieldRow.topAnchor.constraint(equalTo: fieldContainer.topAnchor),
+            fieldRow.bottomAnchor.constraint(equalTo: fieldContainer.bottomAnchor),
+            fieldContainer.heightAnchor.constraint(equalToConstant: 44)
+        ])
+
+        var saveConfig = UIButton.Configuration.filled()
+        saveConfig.title = CWL("保存并验证 Key")
+        saveButton.configuration = saveConfig
+        saveButton.addTarget(self, action: #selector(saveTapped), for: .touchUpInside)
+        var clearConfig = UIButton.Configuration.tinted()
+        clearConfig.title = CWL("清除")
+        clearButton.configuration = clearConfig
+        clearButton.tintColor = .systemPurple
+        clearButton.addTarget(self, action: #selector(clearTapped), for: .touchUpInside)
+        clearButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([clearButton.widthAnchor.constraint(equalToConstant: 72)])
+        let buttonsRow = UIStackView(arrangedSubviews: [saveButton, clearButton])
+        buttonsRow.axis = .horizontal
+        buttonsRow.spacing = 10
+        buttonsRow.alignment = .fill
+        saveButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([saveButton.heightAnchor.constraint(equalToConstant: 44),
+                                     clearButton.heightAnchor.constraint(equalToConstant: 44)])
+
+        messageLabel.font = .preferredFont(forTextStyle: .footnote)
+        messageLabel.numberOfLines = 0
+        messageLabel.isHidden = true
+
+        let guideTitle = UILabel()
+        guideTitle.text = CWL("如何准备自己的高德地图 Key（免费）：")
+        guideTitle.font = .systemFont(ofSize: 16, weight: .bold)
+        guideTitle.numberOfLines = 0
+        let guideBody = UILabel()
+        guideBody.text = CWL("1. 前往高德开放平台控制台，完成个人实名认证并创建应用；\n2. 点击添加 Key，服务平台务必选择「Web 服务」；\n3. 复制生成的 Key 粘贴到上方保存即可（密钥加密保存在本机，仅在使用高德地图服务时发送给高德）。")
+        guideBody.font = .systemFont(ofSize: 15)
+        guideBody.textColor = .secondaryLabel
+        guideBody.numberOfLines = 0
+
+        var consoleConfig = UIButton.Configuration.plain()
+        consoleConfig.image = UIImage(systemName: "arrow.up.right.square")
+        consoleConfig.title = CWL("打开高德开放平台控制台")
+        consoleConfig.imagePadding = 6
+        consoleConfig.baseForegroundColor = .systemPurple
+        consoleConfig.contentInsets = .zero
+        consoleConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = .systemFont(ofSize: 16, weight: .semibold)
+            return outgoing
+        }
+        let consoleButton = UIButton(type: .system)
+        consoleButton.configuration = consoleConfig
+        consoleButton.contentHorizontalAlignment = .left
+        consoleButton.addTarget(self, action: #selector(openConsole), for: .touchUpInside)
+
+        bodyStack.axis = .vertical
+        bodyStack.spacing = 12
+        bodyStack.alignment = .fill
+        bodyStack.addArrangedSubview(fieldContainer)
+        bodyStack.addArrangedSubview(buttonsRow)
+        bodyStack.addArrangedSubview(messageLabel)
+        bodyStack.addArrangedSubview(guideTitle)
+        bodyStack.addArrangedSubview(guideBody)
+        bodyStack.addArrangedSubview(consoleButton)
+
+        let rootStack = UIStackView(arrangedSubviews: [headerStack, bodyStack])
+        rootStack.axis = .vertical
+        rootStack.spacing = 12
+        rootStack.alignment = .fill
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rootStack)
+        NSLayoutConstraint.activate([
+            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rootStack.topAnchor.constraint(equalTo: topAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    @objc private func toggleExpanded() {
+        isExpanded.toggle()
+        bodyStack.isHidden = !isExpanded
+        UIView.animate(withDuration: 0.25) {
+            self.chevron.transform = self.isExpanded ? CGAffineTransform(rotationAngle: .pi) : .identity
+        }
+        // 行高变了，让表格重算高度（卡片在表格里，往上找 UITableView）。
+        var view: UIView? = self
+        while let v = view, !(v is UITableView) { view = v.superview }
+        guard let table = view as? UITableView else { return }
+        table.beginUpdates()
+        table.endUpdates()
+    }
+
+    @objc private func fieldChanged() {
+        messageLabel.isHidden = true
+        messageLabel.text = nil
+        updateButtons()
+    }
+
+    private func updateButtons() {
+        let hasText = !(keyField.text ?? "").isEmpty
+        saveButton.isEnabled = hasText && !validating
+        clearButton.isEnabled = (!RainSettings.apiKey.isEmpty || hasText) && !validating
+    }
+
+    private func showMessage(_ text: String, color: UIColor) {
+        messageLabel.text = text
+        messageLabel.textColor = color
+        messageLabel.isHidden = false
+    }
+
+    @objc private func eyeTapped() {
+        // 直接改 isSecureTextEntry 会清空正在编辑的文字：先存后恢复。
+        let text = keyField.text
+        let wasFirstResponder = keyField.isFirstResponder
+        keyField.isSecureTextEntry.toggle()
+        keyField.text = text
+        if wasFirstResponder { keyField.becomeFirstResponder() }
+        eyeButton.setImage(UIImage(systemName: keyField.isSecureTextEntry ? "eye.slash" : "eye"), for: .normal)
+    }
+
+    @objc private func saveTapped() {
+        let key = (keyField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !validating else { return }
+        validating = true
+        updateButtons()
+        showMessage(CWL("正在验证 Key…"), color: .secondaryLabel)
+        RainChecker.validateKey(key) { [weak self] valid, reachable in
+            guard let self else { return }
+            self.validating = false
+            if valid {
+                RainSettings.apiKey = key
+                self.keyField.text = ""
+                self.showMessage(CWL("验证通过，已保存"), color: .systemGreen)
+                self.refresh()
+                self.onKeyChanged?()
+            } else if !reachable {
+                self.showMessage(CWL("网络异常，未验证，请稍后重试"), color: .systemOrange)
+            } else {
+                self.showMessage(CWL("Key 无效，请检查后重试"), color: .systemRed)
+            }
+            self.updateButtons()
+        }
+    }
+
+    @objc private func clearTapped() {
+        RainSettings.apiKey = ""
+        keyField.text = ""
+        showMessage(CWL("已清除 Key"), color: .secondaryLabel)
+        refresh()
+        updateButtons()
+        onKeyChanged?()
+    }
+
+    @objc private func openConsole() {
+        if let url = URL(string: "https://console.amap.com/dev/key/app") {
+            UIApplication.shared.open(url)
+        }
+    }
+}
+
 // MARK: 致谢弹窗
 
 /// 首启致谢弹窗：说明本包对比原作者新增的功能。没勾「不再提醒」每次启动都弹，勾选后不再弹；本启动只弹一次。
@@ -4896,7 +5188,8 @@ final class ThanksViewController: UIViewController {
             (CWL("一键重新配对：配对断开后点一下重配（按 P 键），不用重新扫描"), true),
             (CWL("防官方投屏抢屏：停车时定期重发 0x71，把仪表锁在导航模式"), true),
             (CWL("镜像画质档位：镜像投屏加画质档位（清晰/均衡/流畅），下次开播生效"), true),
-            (CWL("下雨提醒：预报有雨时仪表顶部弹横幅（须填高德 Key）"), true)
+            (CWL("下雨提醒：预报有雨时仪表顶部弹横幅（须填高德 Key）"), true),
+            (CWL("仪表 Wi-Fi 自动加入：连上车机蓝牙后自动重试加入仪表 Wi-Fi"), true)
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()
