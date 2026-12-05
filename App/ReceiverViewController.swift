@@ -5368,6 +5368,7 @@ final class ThanksViewController: UIViewController {
 final class HandlebarHelpViewController: UIViewController {
     private let isVolumeMode: Bool
     private let handlebarEnabled: Bool
+    private var stepsScrollView: UIScrollView?
 
     init(isVolumeMode: Bool, handlebarEnabled: Bool) {
         self.isVolumeMode = isVolumeMode
@@ -5376,6 +5377,12 @@ final class HandlebarHelpViewController: UIViewController {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // 弹出来时闪一下滚动条，提示步骤区可以上下滑（与致谢弹窗同款）。
+        stepsScrollView?.flashScrollIndicators()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -5463,31 +5470,40 @@ final class HandlebarHelpViewController: UIViewController {
         doneButton.setTitle(CWL("知道了"), for: .normal)
         doneButton.addTarget(self, action: #selector(dismissSelf), for: .touchUpInside)
 
-        let contentStack = UIStackView(arrangedSubviews: [headerRow, statusBox, howLabel, stepsStack, footnoteLabel, doneButton])
+        // 步骤区固定高度、超出可上下滚动（与致谢弹窗的条目区同款做法）。
+        // 注意（1.0.87 的教训）：整张内容不能包在 UIScrollView 里——滚动视图
+        // 不把内容高度传给卡片，卡片高度就定不死，弹窗会被压扁成一条空白杠。
+        // 所以内容直接放卡片里（卡片高度由内容定），只有步骤区自己滚。
+        let stepsScroll = UIScrollView()
+        stepsScroll.translatesAutoresizingMaskIntoConstraints = false
+        stepsScroll.showsVerticalScrollIndicator = true
+        stepsScrollView = stepsScroll
+        stepsScroll.addSubview(stepsStack)
+        stepsStack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stepsStack.topAnchor.constraint(equalTo: stepsScroll.contentLayoutGuide.topAnchor),
+            stepsStack.bottomAnchor.constraint(equalTo: stepsScroll.contentLayoutGuide.bottomAnchor),
+            stepsStack.leadingAnchor.constraint(equalTo: stepsScroll.contentLayoutGuide.leadingAnchor),
+            stepsStack.trailingAnchor.constraint(equalTo: stepsScroll.contentLayoutGuide.trailingAnchor),
+            stepsStack.widthAnchor.constraint(equalTo: stepsScroll.frameLayoutGuide.widthAnchor),
+            stepsScroll.heightAnchor.constraint(equalToConstant: 250)
+        ])
+
+        let contentStack = UIStackView(arrangedSubviews: [headerRow, statusBox, howLabel, stepsScroll, footnoteLabel, doneButton])
         contentStack.axis = .vertical
         contentStack.spacing = 16
         contentStack.alignment = .fill
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let scrollView = UIScrollView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(contentStack)
-        card.addSubview(scrollView)
+        card.addSubview(contentStack)
         NSLayoutConstraint.activate([
-            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            contentStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
-            contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
-            scrollView.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
-            scrollView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
-            scrollView.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
-            scrollView.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+            contentStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
+            contentStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
+            contentStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
+            contentStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
             card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -64),
             card.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
-            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.82),
             doneButton.heightAnchor.constraint(equalToConstant: 50)
         ])
     }
