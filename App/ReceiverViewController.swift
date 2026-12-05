@@ -1761,10 +1761,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func wifiPasswordEyeTapped() {
-        // 直接改 isSecureTextEntry 会清空正在编辑的文字：先存后恢复。显示密码时可用第三方输入法。
+        // 直接改 isSecureTextEntry 会清空正在编辑的文字：先存后恢复。
+        // 密码框默认明文（见 2531 行）：页里一旦有密码框，iOS 就不给整页提供第三方输入法；
+        // 点眼睛藏起时恢复成密码框（第三方输入法随之不可用），再点恢复明文。
         let text = passwordField.text
         let wasFirstResponder = passwordField.isFirstResponder
         passwordField.isSecureTextEntry.toggle()
+        passwordField.textContentType = passwordField.isSecureTextEntry ? .password : .none
         passwordField.text = text
         if wasFirstResponder { passwordField.becomeFirstResponder() }
         wifiPasswordEyeButton.setImage(UIImage(systemName: passwordField.isSecureTextEntry ? "eye.slash" : "eye"), for: .normal)
@@ -2528,7 +2531,10 @@ extension ReceiverViewController {
         displayControls.forEach { $0.addTarget(self, action: #selector(displaySettingChanged), for: .valueChanged) }
         appearanceControl.selectedSegmentIndex = defaults.integer(forKey: "carPlayAppearance")
         appearanceControl.addTarget(self, action: #selector(appearanceChanged), for: .valueChanged)
-        passwordField.isSecureTextEntry = true
+        // 密码框默认明文：只要页里有个密码框（isSecureTextEntry + .password），
+        // iOS 就不给整页（包括 Wi-Fi 名称框）提供第三方输入法。1.0.80 的眼睛开关证实
+        // 点开显示后百度仍不出现，所以改成默认明文；只是仪表热点密码，点眼睛可随时藏起。
+        passwordField.isSecureTextEntry = false
         httpsMode.selectedSegmentIndex = HTTPSConfiguration.mode.rawValue
         httpsMode.addTarget(self, action: #selector(httpsModeChanged), for: .valueChanged)
         httpsDomainField.text = HTTPSConfiguration.domain
@@ -2538,8 +2544,8 @@ extension ReceiverViewController {
         httpsTokenField.text = (try? HTTPSConfiguration.secret("duckToken")).flatMap { String(data: $0, encoding: .utf8) }
         httpsDomainField.addTarget(self, action: #selector(saveHTTPSFields), for: .editingDidEnd)
         httpsTokenField.addTarget(self, action: #selector(saveHTTPSFields), for: .editingDidEnd)
-        passwordField.textContentType = .password
-        wifiPasswordEyeButton.setImage(UIImage(systemName: "eye.slash"), for: .normal)
+        passwordField.textContentType = .none
+        wifiPasswordEyeButton.setImage(UIImage(systemName: "eye"), for: .normal)
         wifiPasswordEyeButton.sizeToFit()
         wifiPasswordEyeButton.tintColor = .secondaryLabel
         wifiPasswordEyeButton.addTarget(self, action: #selector(wifiPasswordEyeTapped), for: .touchUpInside)
