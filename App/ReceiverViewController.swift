@@ -709,17 +709,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         handlebarRow.spacing = 8
         handlebarRow.alignment = .center
         heroStack.addArrangedSubview(handlebarRow)
-        // 按键说明折叠（1.0.64）：平时只留一行“按键说明”+ 箭头，点一下展开/收起，
+        // 按键说明折叠（1.0.64）：平时只留一行“按键说明”，点一下展开/收起，
         // 说明默认不占地方，界面不挤。展开状态不存，下次打开默认还是折叠的。
+        // 1.0.84：改成“连接设置”同款浅蓝整宽按钮（.tinted()），不要箭头了。
         let handlebarDisclosure = UIButton(type: .system)
-        var handlebarDisclosureConfig = UIButton.Configuration.plain()
-        handlebarDisclosureConfig.title = CWL("按键说明")
-        handlebarDisclosureConfig.image = UIImage(systemName: "chevron.down")
-        handlebarDisclosureConfig.imagePlacement = .trailing
-        handlebarDisclosureConfig.imagePadding = 6
-        handlebarDisclosureConfig.contentInsets = .zero
-        handlebarDisclosure.configuration = handlebarDisclosureConfig
-        handlebarDisclosure.contentHorizontalAlignment = .leading
+        handlebarDisclosure.configuration = .tinted()
+        handlebarDisclosure.configuration?.title = CWL("按键说明")
         let handlebarHelp = UILabel()
         handlebarHelp.text = CWL("只适配了九号部分车型，具体自测。滚轮往上滚=上，往下滚=下；同方向一秒内连滚两下：往上=返回，往下=确认；超过一秒就是正常的上下。快速摇一下（往上滚再往下滚，或往下滚再往上滚）切到音量模式，滚轮就调音量了，3 秒不动自动切回导航。开着时滚轮不再调音量（会弹回原音量），关掉恢复。")
         handlebarHelp.font = .preferredFont(forTextStyle: .footnote)
@@ -730,7 +725,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         handlebarDisclosure.addAction(UIAction { [weak handlebarHelp, weak handlebarDisclosure] _ in
             guard let help = handlebarHelp, let button = handlebarDisclosure else { return }
             help.isHidden.toggle()
-            button.configuration?.image = UIImage(systemName: help.isHidden ? "chevron.down" : "chevron.up")
             button.accessibilityValue = help.isHidden ? CWL("已折叠") : CWL("已展开")
         }, for: .touchUpInside)
         heroStack.addArrangedSubview(handlebarDisclosure)
