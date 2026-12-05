@@ -4936,7 +4936,9 @@ final class GaodeKeyCardView: UIView {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let headerStack = UIStackView(arrangedSubviews: [keyIcon, titleLabel, spacer, statusLabel, chevron])
         headerStack.axis = .horizontal
-        headerStack.spacing = 10
+        // 图标到标题的间距：标准行实测约 17pt（用户截图量得图标右沿到字左沿 51px @3x），
+        // 卡片原来 10pt，标题比标准行左偏约 6pt；改成 16pt 对齐。
+        headerStack.spacing = 16
         headerStack.alignment = .center
         headerStack.isAccessibilityElement = true
         headerStack.accessibilityLabel = CWL("高德地图 Key")
