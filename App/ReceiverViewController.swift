@@ -25,6 +25,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let ipField = UITextField()
     private let ssidField = UITextField()
     private let passwordField = UITextField()
+    private let wifiPasswordEyeButton = UIButton(type: .system)
     private var passwordLoadedForSSID: String?
     private let channelField = UITextField()
     private let openNetworkSwitch = UISwitch()
@@ -2528,6 +2529,12 @@ extension ReceiverViewController {
         httpsDomainField.addTarget(self, action: #selector(saveHTTPSFields), for: .editingDidEnd)
         httpsTokenField.addTarget(self, action: #selector(saveHTTPSFields), for: .editingDidEnd)
         passwordField.textContentType = .password
+        wifiPasswordEyeButton.setImage(UIImage(systemName: "eye.slash"), for: .normal)
+        wifiPasswordEyeButton.sizeToFit()
+        wifiPasswordEyeButton.tintColor = .secondaryLabel
+        wifiPasswordEyeButton.addTarget(self, action: #selector(wifiPasswordEyeTapped), for: .touchUpInside)
+        passwordField.rightView = wifiPasswordEyeButton
+        passwordField.rightViewMode = .always
         ipField.keyboardType = .decimalPad
         let legacyPiPEnabled = defaults.object(forKey: "pictureInPictureEnabled") as? Bool ?? true
         pictureInPictureTiming.selectedSegmentIndex = defaults.object(forKey: "pictureInPictureTiming") as? Int ?? (legacyPiPEnabled ? 1 : 0)
@@ -3260,6 +3267,7 @@ extension ReceiverViewController {
                 .control(CWL("开放网络（无密码）"), openNetworkSwitch),
                 .field(CWL("兼容信道"), channelField, placeholder: "36")
             ]
+            passwordField.clearButtonMode = .never
             var sections: [SettingsSection] = []
             if !current.isEmpty { sections.append(SettingsSection(current)) }
             sections.append(SettingsSection(footer: editingLockedFooter ?? CWL("返回自动保存。同名网络会更新原预设，兼容信道通常保持 36。"), fields))
@@ -5068,6 +5076,16 @@ final class GaodeKeyCardView: UIView {
         keyField.text = text
         if wasFirstResponder { keyField.becomeFirstResponder() }
         eyeButton.setImage(UIImage(systemName: keyField.isSecureTextEntry ? "eye.slash" : "eye"), for: .normal)
+    }
+
+    @objc private func wifiPasswordEyeTapped() {
+        // 直接改 isSecureTextEntry 会清空正在编辑的文字：先存后恢复。显示密码时可用第三方输入法。
+        let text = passwordField.text
+        let wasFirstResponder = passwordField.isFirstResponder
+        passwordField.isSecureTextEntry.toggle()
+        passwordField.text = text
+        if wasFirstResponder { passwordField.becomeFirstResponder() }
+        wifiPasswordEyeButton.setImage(UIImage(systemName: passwordField.isSecureTextEntry ? "eye.slash" : "eye"), for: .normal)
     }
 
     @objc private func saveTapped() {
