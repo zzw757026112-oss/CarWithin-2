@@ -5433,10 +5433,13 @@ final class HandlebarHelpViewController: UIViewController {
             statusStack.leadingAnchor.constraint(equalTo: statusBox.leadingAnchor, constant: 12),
             statusStack.trailingAnchor.constraint(equalTo: statusBox.trailingAnchor, constant: -12)
         ])
-        let modeIcon = isVolumeMode ? "speaker.wave.2.fill" : "hand.point.up.left.fill"
-        let modeColor: UIColor = isVolumeMode ? .systemBlue : .systemGreen
+        // 开关关着时滚轮本来就是调音量（不接管），所以当前模式就是音量模式；
+        // 开关开着时才看实际在哪个模式。
+        let effectiveIsVolumeMode = !handlebarEnabled || isVolumeMode
+        let modeIcon = effectiveIsVolumeMode ? "speaker.wave.2.fill" : "hand.point.up.left.fill"
+        let modeColor: UIColor = effectiveIsVolumeMode ? .systemBlue : .systemGreen
         statusStack.addArrangedSubview(statusRow(icon: modeIcon, color: modeColor,
-            title: CWL("当前模式"), value: isVolumeMode ? CWL("音量模式") : CWL("导航模式")))
+            title: CWL("当前模式"), value: effectiveIsVolumeMode ? CWL("音量模式") : CWL("导航模式")))
         statusStack.addArrangedSubview(statusRow(icon: "arrow.left.and.right", color: .systemOrange,
             title: CWL("进入方式"), value: CWL("摇一摇")))
         statusStack.addArrangedSubview(statusRow(icon: "steeringwheel", color: handlebarEnabled ? .systemGreen : .systemGray,
