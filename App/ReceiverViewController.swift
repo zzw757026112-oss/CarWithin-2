@@ -1759,6 +1759,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             passwordStatus.text = CWL("已删除 Wi-Fi 预设“{1}”", [String(describing: ssid)])
         } catch { passwordStatus.text = CWL("无法删除 Wi-Fi 预设：{1}", [String(describing: error.localizedDescription)]) }
     }
+
+    @objc private func wifiPasswordEyeTapped() {
+        // 直接改 isSecureTextEntry 会清空正在编辑的文字：先存后恢复。显示密码时可用第三方输入法。
+        let text = passwordField.text
+        let wasFirstResponder = passwordField.isFirstResponder
+        passwordField.isSecureTextEntry.toggle()
+        passwordField.text = text
+        if wasFirstResponder { passwordField.becomeFirstResponder() }
+        wifiPasswordEyeButton.setImage(UIImage(systemName: passwordField.isSecureTextEntry ? "eye.slash" : "eye"), for: .normal)
+    }
     private func saveSettings(_ config: ReceiverConfiguration) -> Bool {
         let saveWiFi = needsNetworkDetails
         do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
@@ -5078,15 +5088,6 @@ final class GaodeKeyCardView: UIView {
         eyeButton.setImage(UIImage(systemName: keyField.isSecureTextEntry ? "eye.slash" : "eye"), for: .normal)
     }
 
-    @objc private func wifiPasswordEyeTapped() {
-        // 直接改 isSecureTextEntry 会清空正在编辑的文字：先存后恢复。显示密码时可用第三方输入法。
-        let text = passwordField.text
-        let wasFirstResponder = passwordField.isFirstResponder
-        passwordField.isSecureTextEntry.toggle()
-        passwordField.text = text
-        if wasFirstResponder { passwordField.becomeFirstResponder() }
-        wifiPasswordEyeButton.setImage(UIImage(systemName: passwordField.isSecureTextEntry ? "eye.slash" : "eye"), for: .normal)
-    }
 
     @objc private func saveTapped() {
         let key = (keyField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
