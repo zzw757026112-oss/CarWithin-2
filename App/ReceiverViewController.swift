@@ -3521,13 +3521,17 @@ extension ReceiverViewController {
         }
     }
 
-    /// 模式切换提醒（1.0.87）：切模式时仪表弹模式卡片 + 手机震一下，弹窗 5 秒自动消失。
+    /// 模式切换提醒（1.0.87）：切模式时仪表弹模式卡片 + 手机震两下，弹窗 5 秒自动消失。
     /// 每次切模式都重算 5 秒；音量模式下滚轮改音量只刷新卡片上的音量条、不震。
     /// 镜像扩展侧由 Darwin 通知接力（AlertRelay.postModeSwitch），同样 5 秒自动消失。
     /// 注意：倒计时属性 modeToastHideWorkItem 放主类里（extension 不能放存储属性）。
     private func showModeToast(isVolume: Bool, volume: Float, vibrate: Bool) {
         if vibrate {
+            // 1.0.91：单次短震骑行时很难感觉到，改成震两下（间隔 0.15 秒），只在切模式时震。
             AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+            }
         }
         if let image = ModeToastDialog.render(isVolume: isVolume, volume: volume) {
             receiver.setModeToastOverlay(image)
@@ -5244,7 +5248,7 @@ final class ThanksViewController: UIViewController {
             (CWL("镜像画质档位：镜像投屏加画质档位（清晰/均衡/流畅），下次开播生效"), true),
             (CWL("下雨提醒：预报有雨时仪表顶部弹横幅（须填高德 Key）"), true),
             (CWL("仪表 Wi-Fi 自动加入：连上车机蓝牙后自动重试加入仪表 Wi-Fi"), true),
-            (CWL("车把模式提醒：切音量/导航模式时仪表弹窗提醒并震一下，5 秒自动消失"), true)
+            (CWL("车把模式提醒：切音量/导航模式时仪表弹窗提醒并震两下，5 秒自动消失"), true)
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()
@@ -5455,7 +5459,7 @@ final class HandlebarHelpViewController: UIViewController {
         stepsStack.addArrangedSubview(stepRow(number: 1, title: CWL("默认导航模式"),
             body: CWL("滚轮上下移焦点；同方向 1 秒内连滚两下，往上=返回，往下=确认。")))
         stepsStack.addArrangedSubview(stepRow(number: 2, title: CWL("切音量模式"),
-            body: CWL("快速反方向滚一下（摇一摇），仪表弹窗提醒，手机震一下。")))
+            body: CWL("快速反方向滚一下（摇一摇），仪表弹窗提醒，手机震两下。")))
         stepsStack.addArrangedSubview(stepRow(number: 3, title: CWL("音量模式"),
             body: CWL("滚轮调音量；3 秒不动自动回导航，每滚重排 3 秒；再摇一下立即回来。")))
         stepsStack.addArrangedSubview(stepRow(number: 4, title: CWL("连移多格"),
