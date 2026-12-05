@@ -5440,8 +5440,8 @@ final class HandlebarHelpViewController: UIViewController {
         let modeColor: UIColor = effectiveIsVolumeMode ? .systemBlue : .systemGreen
         statusStack.addArrangedSubview(statusRow(icon: modeIcon, color: modeColor,
             title: CWL("当前模式"), value: effectiveIsVolumeMode ? CWL("音量模式") : CWL("导航模式")))
-        statusStack.addArrangedSubview(statusRow(icon: "arrow.left.and.right", color: .systemOrange,
-            title: CWL("进入方式"), value: CWL("摇一摇")))
+        statusStack.addArrangedSubview(statusRow(icon: "arrow.up.and.down", color: .systemOrange,
+            title: CWL("切换方式"), value: CWL("摇一摇")))
         statusStack.addArrangedSubview(statusRow(icon: "steeringwheel", color: handlebarEnabled ? .systemGreen : .systemGray,
             title: CWL("车把开关"), value: handlebarEnabled ? CWL("已开启") : CWL("已关闭")))
 
