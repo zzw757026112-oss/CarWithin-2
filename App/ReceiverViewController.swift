@@ -364,6 +364,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let mirrorCastController = MirrorCastController()
     /// 车把按键控制 CarPlay（1.0.48）：音量键/切歌键/播放暂停键发旋钮 HID。
     private let handlebarControl = HandlebarControl()
+    /// 模式切换提醒（1.0.87）：5 秒后隐藏仪表模式卡片的倒计时。
+    /// 必须放主类：extension 里不能放存储属性（1.0.87 首编就是栽在这行）。
+    private var modeToastHideWorkItem: DispatchWorkItem?
     /// 车把按键开关（设置页“车把按键”卡片里那行）。
     private let handlebarSwitch = UISwitch()
     /// CarPlay 的 hero 卡片（viewDidLoad 里赋值）：切换动画时与镜像卡片二选一。
@@ -3521,7 +3524,7 @@ extension ReceiverViewController {
     /// 模式切换提醒（1.0.87）：切模式时仪表弹模式卡片 + 手机震一下，弹窗 5 秒自动消失。
     /// 每次切模式都重算 5 秒；音量模式下滚轮改音量只刷新卡片上的音量条、不震。
     /// 镜像扩展侧由 Darwin 通知接力（AlertRelay.postModeSwitch），同样 5 秒自动消失。
-    private var modeToastHideWorkItem: DispatchWorkItem?
+    /// 注意：倒计时属性 modeToastHideWorkItem 放主类里（extension 不能放存储属性）。
     private func showModeToast(isVolume: Bool, volume: Float, vibrate: Bool) {
         if vibrate {
             AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
