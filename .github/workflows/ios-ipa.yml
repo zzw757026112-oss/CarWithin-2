@@ -24,14 +24,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build
 
-      - name: 注入 HotspotConfiguration 权限
-        run: |
-          brew install ldid
-          APP_BIN=build/Build/Products/Release-iphoneos/TDSCarKit.app/TDSCarKit
-          ldid -SApp/TDSCarKit.entitlements "$APP_BIN"
-          ldid -e "$APP_BIN" | tee /tmp/entitlements.txt
-          grep -q "com.apple.developer.networking.HotspotConfiguration" /tmp/entitlements.txt
-
       - name: 打包成 IPA
         run: |
           mkdir -p out/Payload
