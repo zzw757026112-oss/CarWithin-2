@@ -2984,7 +2984,7 @@ extension ReceiverViewController {
                     .control(CWL("手机低电量提醒"), icon: ("battery.25", .systemOrange), phoneLowBatteryAlertSwitch),
                     .control(CWL("超速提醒"), icon: ("speedometer", .systemRed), speedingAlertSwitch),
                     .control(CWL("超速提醒限速"), icon: ("gauge", .systemRed), speedLimitControl),
-                    .control(CWL("下雨提醒"), icon: ("cloud.rain.fill", .systemBlue), rainAlertSwitch),
+                    .control(CWL("下雨提醒（需在下方填高德Key）"), icon: ("cloud.rain.fill", .systemBlue), rainAlertSwitch),
                     // 1.0.77：高德 Key 改成可折叠卡片（平时只露一行“已配置/未配置”状态），
                     // 替换 1.0.70 的明文输入框 + “获取高德 Key”链接：Key 不再明文显示，
                     // 展开后可粘贴新 Key、保存并验证、清除，附三步注册说明与控制台入口。
@@ -4911,13 +4911,13 @@ final class GaodeKeyCardView: UIView {
     }
 
     private func buildViews() {
-        keyIcon.image = UIImage(systemName: "key.fill")
-        keyIcon.tintColor = .systemPurple
+        // 和其他设置行用同一个 29×29 圆角方框图标（SettingsIcon）：标题自然和“下雨提醒”对齐。
+        keyIcon.image = SettingsIcon.image("key.fill", .systemPurple)
         keyIcon.contentMode = .scaleAspectFit
         keyIcon.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            keyIcon.widthAnchor.constraint(equalToConstant: 22),
-            keyIcon.heightAnchor.constraint(equalToConstant: 22)
+            keyIcon.widthAnchor.constraint(equalToConstant: 29),
+            keyIcon.heightAnchor.constraint(equalToConstant: 29)
         ])
         titleLabel.text = CWL("高德地图 Key")
         titleLabel.font = .systemFont(ofSize: 17, weight: .bold)
@@ -5000,17 +5000,20 @@ final class GaodeKeyCardView: UIView {
 
         messageLabel.font = .preferredFont(forTextStyle: .footnote)
         messageLabel.numberOfLines = 0
+        messageLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         messageLabel.isHidden = true
 
         let guideTitle = UILabel()
         guideTitle.text = CWL("如何准备自己的高德地图 Key（免费）：")
         guideTitle.font = .systemFont(ofSize: 16, weight: .bold)
         guideTitle.numberOfLines = 0
+        guideTitle.setContentCompressionResistancePriority(.required, for: .vertical)
         let guideBody = UILabel()
         guideBody.text = CWL("1. 前往高德开放平台控制台，完成个人实名认证并创建应用；\n2. 点击添加 Key，服务平台务必选择「Web 服务」；\n3. 复制生成的 Key 粘贴到上方保存即可（密钥加密保存在本机，仅在使用高德地图服务时发送给高德）。")
         guideBody.font = .systemFont(ofSize: 15)
         guideBody.textColor = .secondaryLabel
         guideBody.numberOfLines = 0
+        guideBody.setContentCompressionResistancePriority(.required, for: .vertical)
 
         var consoleConfig = UIButton.Configuration.plain()
         consoleConfig.image = UIImage(systemName: "arrow.up.right.square")
@@ -5062,8 +5065,16 @@ final class GaodeKeyCardView: UIView {
         var view: UIView? = self
         while let v = view, !(v is UITableView) { view = v.superview }
         guard let table = view as? UITableView else { return }
+        // 首次展开时多行标签可能按旧高度排布、上下被截断（折叠再展开就正常）：
+        // 先强制排一次版再让表格重算行高，下一 runloop 再重算一次兜底。
+        setNeedsLayout()
+        layoutIfNeeded()
         table.beginUpdates()
         table.endUpdates()
+        DispatchQueue.main.async {
+            table.beginUpdates()
+            table.endUpdates()
+        }
     }
 
     @objc private func fieldChanged() {
