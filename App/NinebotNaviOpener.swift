@@ -124,7 +124,7 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private(set) var staleKeyVehicleName: String?
     /// 配对诊断日志留底（最多 80 条），与 onLog 透传的日志同一份内容。
     private var debugLogs: [String] = []
-    /// 1.0.31 开机动画延迟：认证后等 4 秒再发第一条 0x71 的定时任务。
+    /// 1.0.31 开机动画延迟：认证后等 1 秒再发第一条 0x71 的定时任务。
     private var navigationDelayTask: DispatchWorkItem?
     /// 1.0.33 超速提醒：车速 0x26 轮询任务 + 状态机 + 当前车速。
     /// currentSpeedKph 对外只读（1.0.68 防抢屏用它判断是否停车：0 或 nil 都算停车）。
@@ -461,13 +461,15 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
         }
     }
 
-    /// 1.0.31 开机动画延迟：认证通过后先等 4 秒再发第一条 0x71，让仪表放完
+    /// 1.0.31 开机动画延迟：认证通过后先等 1 秒再发第一条 0x71，让仪表放完
     /// 开机动画再开导航。App 先开、车后开时，立刻发 0x71 会撞上仪表开机动画
     /// 导致动画重播一次。只延迟第一条 0x71，之后的重试（每 1 秒，最多 4 次）
     /// 与自动启动的重试逻辑都不动。
+    /// 1.0.85：4 秒改 1 秒——认证本身要 2–5 秒，已盖掉开机动画大半时间；
+    /// 实车验证手动启动没撞上动画；就算第一条被吞，重试每 1 秒补发兜底。
     private func requestNavigation() {
         retries = 0
-        transition(.starting, CWL("认证成功，等待仪表启动完成（4 秒）后再开启导航…"))
+        transition(.starting, CWL("认证成功，等待仪表启动完成（1 秒）后再开启导航…"))
         navigationDelayTask?.cancel()
         let captured = epoch
         let task = DispatchWorkItem { [weak self] in
@@ -479,7 +481,7 @@ final class NinebotNaviOpener: NSObject, CBCentralManagerDelegate, CBPeripheralD
             } catch { self.fail(CWL("开启导航失败：{1}", [error.localizedDescription]), retryable: true) }
         }
         navigationDelayTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: task)
     }
 
     private func handle(_ frame: VehicleBLEFrame) {
