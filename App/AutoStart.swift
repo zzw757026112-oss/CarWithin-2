@@ -52,9 +52,11 @@ final class AutoStartCoordinator {
         }
         monitor.start(queue: queue)
         self.monitor = monitor
-        // 路由变动通知在音频会话未激活时不一定送达，2 秒轮询最稳。
+        // 路由变动通知在音频会话未激活时不一定送达，1 秒轮询最稳。
+        // 1.0.86：2 秒改 1 秒，自动启动触发最多快 1 秒；只是采样频率，
+        // evaluate() 本身无状态，不依赖 tick 次数，改了没副作用。
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: 2, leeway: .milliseconds(300))
+        timer.schedule(deadline: .now(), repeating: 1, leeway: .milliseconds(300))
         timer.setEventHandler { [weak self] in self?.sample() }
         self.timer = timer
         timer.resume()
