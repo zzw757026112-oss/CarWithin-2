@@ -75,6 +75,7 @@ enum AlertRelay {
     static let speedingPrefix = "com.hanlinzhou.carwithin.speeding"
     static let batterySwitchPrefix = "com.hanlinzhou.carwithin.alerts.battery"
     static let rainPrefix = "com.hanlinzhou.carwithin.rain"
+    static let modePrefix = "com.hanlinzhou.carwithin.mode"
 
     /// 待处理的超速触发事件（车速，限速）。SpeedingWatcher 每帧取一次，取走即清。
     private static var pendingShow: (kph: Int, limit: Int)?
@@ -84,6 +85,8 @@ enum AlertRelay {
     private static var pendingRainShow: String?
     /// 待处理的下雨清除事件（预报无雨）。取走即清。
     private static var pendingRainClear = false
+    /// 待处理的模式切换提醒（是否音量模式，音量 0–100）。ModeToastWatcher 每帧取一次，取走即清。
+    private static var pendingModeShow: (isVolume: Bool, volume: Int)?
     /// 手机低电量提醒开关的最新状态（默认开）。主 App 在开关变化与镜像开播时补发。
     private static var _batteryEnabled = true
 
@@ -156,6 +159,24 @@ enum AlertRelay {
             log.info("下雨接力：预报无雨，隐藏横幅")
             return
         }
+        // 模式切换提醒：...mode.volume.<音量 0–100> / ...mode.nav
+        if name.hasPrefix(modePrefix + ".volume.") {
+            let rest = name.dropFirst((modePrefix + ".volume.").count)
+            if let v = Int(rest) {
+                lock.lock()
+                pendingModeShow = (isVolume: true, volume: v)
+                lock.unlock()
+                log.info("模式提醒接力：切到音量模式（音量 \(v)%）")
+            }
+            return
+        }
+        if name == modePrefix + ".nav" {
+            lock.lock()
+            pendingModeShow = (isVolume: false, volume: 0)
+            lock.unlock()
+            log.info("模式提醒接力：切回导航模式")
+            return
+        }
         // 其他 Darwin 通知：与提醒无关，直接忽略。
     }
 
@@ -189,6 +210,14 @@ enum AlertRelay {
         let clear = pendingRainClear
         pendingRainClear = false
         return clear
+    }
+
+    /// 取走待处理的模式切换提醒（没有则返回 nil）。只在帧路径上调用。
+    static func takeModeShow() -> (isVolume: Bool, volume: Int)? {
+        lock.lock(); defer { lock.unlock() }
+        let show = pendingModeShow
+        pendingModeShow = nil
+        return show
     }
 }
 
@@ -236,6 +265,91 @@ final class SpeedingWatcher {
             } else {
                 lastVibrateAt = now
             }
+        }
+        return cachedImage
+    }
+
+    /// 弹窗已显示了多少秒（入场动效用），没在显示返回 nil。
+    func shownElapsed(now: Date = Date()) -> TimeInterval? {
+        guard let since = shownSince else { return nil }
+        return now.timeIntervalSince(since)
+    }
+}
+
+/// 车把模式切换提醒（1.0.87，镜像扩展侧）：与主 App 的 ModeToastDialog 同款渲染
+/// （全帧 848×480、居中卡片 520×128、中心 (424,350)），只是文案用纯字符串
+/// （扩展 target 没有 CWL）。扩展看不到主 App 的文件，所以渲染器在这里重复一份。
+enum ModeToastDialog {
+    static let frameSize = CGSize(width: 848, height: 480)
+
+    static func render(isVolume: Bool, volume: Float) -> CGImage? {
+        let size = frameSize
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let theme: UIColor = isVolume ? .systemBlue : .systemGreen
+            let card = CGRect(x: 164, y: 286, width: 520, height: 128)
+            UIColor.black.withAlphaComponent(0.92).setFill()
+            UIBezierPath(roundedRect: card, cornerRadius: 20).fill()
+            theme.setFill()
+            UIBezierPath(roundedRect: CGRect(x: card.minX, y: card.minY, width: 10, height: card.height), cornerRadius: 5).fill()
+            let badge = CGRect(x: 196, y: 318, width: 64, height: 64)
+            theme.setFill()
+            UIBezierPath(ovalIn: badge).fill()
+            let symbolName = isVolume ? "speaker.wave.2.fill" : "hand.point.up.left.fill"
+            if let symbol = UIImage(systemName: symbolName)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+                symbol.draw(in: badge.insetBy(dx: 14, dy: 14))
+            }
+            let titleFont = UIFont.systemFont(ofSize: 34, weight: .bold)
+            let title = isVolume ? "音量模式" : "导航模式"
+            (title as NSString).draw(in: CGRect(x: 284, y: 306, width: 380, height: 44),
+                withAttributes: [.font: titleFont, .foregroundColor: UIColor.white,
+                                 .paragraphStyle: leftParagraph()])
+            let hintFont = UIFont.systemFont(ofSize: 24, weight: .regular)
+            let hint = isVolume ? "滚轮调音量 · 3 秒后自动回导航" : "滚轮控制 CarPlay"
+            (hint as NSString).draw(in: CGRect(x: 284, y: 354, width: 380, height: 32),
+                withAttributes: [.font: hintFont, .foregroundColor: UIColor.lightGray,
+                                 .paragraphStyle: leftParagraph()])
+            if isVolume {
+                let bar = CGRect(x: 284, y: 392, width: 356, height: 10)
+                UIColor.white.withAlphaComponent(0.25).setFill()
+                UIBezierPath(roundedRect: bar, cornerRadius: 5).fill()
+                let fillWidth = bar.width * CGFloat(min(1, max(0, volume)))
+                if fillWidth > 0 {
+                    theme.setFill()
+                    UIBezierPath(roundedRect: CGRect(x: bar.minX, y: bar.minY, width: fillWidth, height: bar.height), cornerRadius: 5).fill()
+                }
+            }
+        }.cgImage
+    }
+
+    private static func leftParagraph() -> NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        paragraph.lineBreakMode = .byTruncatingTail
+        return paragraph
+    }
+}
+
+/// 镜像侧模式切换提醒（1.0.87）：主 App 发 show 通知时弹一次，5 秒自动消失。
+/// 震一下只在主 App 侧做，扩展侧不震（避免 CarPlay 和镜像同时跑时震两次）。
+/// 只在镜像投屏进行中才被调用（ScreenScaler 的帧路径）。
+final class ModeToastWatcher {
+    /// 弹窗开始显示的时刻（入场动效与 5 秒自动消失用）；nil 表示没在显示。
+    private var shownSince: Date?
+    private var cachedImage: CGImage?
+
+    /// 本帧要叠加的模式提醒弹窗，或 nil。只在帧路径上调用（与 SpeedingWatcher.dialogIfNeeded 同款）。
+    func dialogIfNeeded(now: Date = Date()) -> CGImage? {
+        // 新触发：每次切模式都重新显示（刷新 5 秒）。
+        if let show = AlertRelay.takeModeShow() {
+            shownSince = now
+            cachedImage = ModeToastDialog.render(isVolume: show.isVolume, volume: Float(show.volume) / 100)
+        }
+        // 5 秒自动消失。
+        if let since = shownSince, now.timeIntervalSince(since) >= 5 {
+            shownSince = nil
+            cachedImage = nil
         }
         return cachedImage
     }

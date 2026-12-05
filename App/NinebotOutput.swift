@@ -23,6 +23,7 @@ final class NinebotOutput {
     private var phoneBatteryImage: CGImage?
     private var speedingImage: CGImage?
     private var rainImage: CGImage?
+    private var modeToastImage: CGImage?
 
     func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
         bmsImage = image; bmsConfiguration = configuration
@@ -51,6 +52,13 @@ final class NinebotOutput {
         queue.async { current?.setRainOverlay(image) }
     }
 
+    /// Centered mode-switch toast (1.0.87), same passthrough as the speeding dialog.
+    func setModeToastOverlay(_ image: CGImage?) {
+        modeToastImage = image
+        let current = session
+        queue.async { current?.setModeToastOverlay(image) }
+    }
+
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, mode: Mode, onState: @escaping (String) -> Void,
@@ -58,12 +66,13 @@ final class NinebotOutput {
         stop()
         let next = Session(queue: queue, mode: mode, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
-        let overlay = bmsImage, configuration = bmsConfiguration, phoneBattery = phoneBatteryImage, speeding = speedingImage, rain = rainImage
+        let overlay = bmsImage, configuration = bmsConfiguration, phoneBattery = phoneBatteryImage, speeding = speedingImage, rain = rainImage, modeToast = modeToastImage
         queue.async {
             next.setBMSOverlay(overlay, configuration: configuration)
             next.setPhoneBatteryOverlay(phoneBattery)
             next.setSpeedingOverlay(speeding)
             next.setRainOverlay(rain)
+            next.setModeToastOverlay(modeToast)
             next.start(localAddress, targetAddress)
         }
     }
@@ -143,6 +152,11 @@ final class NinebotOutput {
 
         func setRainOverlay(_ image: CGImage?) {
             canvas.setRainOverlay(image)
+            fresh = true
+        }
+
+        func setModeToastOverlay(_ image: CGImage?) {
+            canvas.setModeToastOverlay(image)
             fresh = true
         }
 
@@ -448,6 +462,7 @@ final class NinebotOutput {
             canvas.setBMSOverlay(nil, configuration: ANTBMSCardConfiguration())
             canvas.setPhoneBatteryOverlay(nil)
             canvas.setSpeedingOverlay(nil)
+            canvas.setModeToastOverlay(nil)
         }
     }
 }

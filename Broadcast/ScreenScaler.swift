@@ -50,6 +50,8 @@ final class ScreenScaler {
     private let speeding = SpeedingWatcher()
     /// Rain banner (1.0.70, same rule as the main app): shows while rain is forecast.
     private let rain = RainWatcher()
+    /// Mode-switch toast (1.0.87, same rule as the main app): shows 5 s after a mode switch.
+    private let modeToast = ModeToastWatcher()
 
     init() {
         // 让 UIDevice.current.orientation 可读：不调用这个，orientation 恒为 unknown。
@@ -131,10 +133,10 @@ final class ScreenScaler {
     }
 
     /// Draws both one-shot alert dialogs over the scaled frame, if showing
-    /// (battery first, speeding on top if both fire at once). One hook here
-    /// covers every scale path (vImage and CoreImage).
+    /// (battery first, speeding on top if both fire at once, mode toast last
+    /// so it stays visible). One hook here covers every scale path (vImage and CoreImage).
     private func applyAlertDialogs(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
-        applyRainDialog(to: applySpeedingDialog(to: applyPhoneBatteryDialog(to: dest)))
+        applyModeToastDialog(to: applyRainDialog(to: applySpeedingDialog(to: applyPhoneBatteryDialog(to: dest))))
     }
 
     /// Draws the one-shot low-battery dialog over the scaled frame, if showing.
@@ -158,6 +160,13 @@ final class ScreenScaler {
     private func applyRainDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
         guard let dest, let dialog = rain.dialogIfNeeded() else { return dest }
         return drawDialog(dialog, on: dest, elapsed: rain.shownElapsed())
+    }
+
+    /// Draws the mode-switch toast over the scaled frame, if showing (1.0.87).
+    /// Same full-frame 848x480 CGContext draw as the other dialogs.
+    private func applyModeToastDialog(to dest: CVPixelBuffer?) -> CVPixelBuffer? {
+        guard let dest, let dialog = modeToast.dialogIfNeeded() else { return dest }
+        return drawDialog(dialog, on: dest, elapsed: modeToast.shownElapsed())
     }
 
     /// Draws a full-frame 848x480 dialog image upright onto the BGRA dest buffer.

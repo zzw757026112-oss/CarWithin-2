@@ -14,10 +14,13 @@ final class InstrumentVideoCanvas {
     private var speedingOverlay: CIImage?
     /// 下雨提示横幅（1.0.70）：顶部横条，只在预报有雨时显示。
     private var rainOverlay: CIImage?
+    /// 车把模式切换提醒（1.0.87）：居中卡片，与超速弹窗同一位置、同一套合成。
+    private var modeToastOverlay: CIImage?
     /// 入场动效（1.0.37）：弹窗出现时刻，用于算 0.35 秒滑入进度。
     private var phoneBatteryShownAt: Date?
     private var speedingShownAt: Date?
     private var rainShownAt: Date?
+    private var modeToastShownAt: Date?
     private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     private var cachedJPEG: Data?
     private var cachedBounds: CGRect?
@@ -49,6 +52,13 @@ final class InstrumentVideoCanvas {
         cachedJPEG = nil
     }
 
+    func setModeToastOverlay(_ image: CGImage?) {
+        if image != nil, modeToastOverlay == nil { modeToastShownAt = Date() }
+        if image == nil { modeToastShownAt = nil }
+        modeToastOverlay = image.map { CIImage(cgImage: $0) }
+        cachedJPEG = nil
+    }
+
     func jpeg(_ image: CVPixelBuffer, in bounds: CGRect, refresh: Bool) -> Data? {
         if refresh || cachedJPEG == nil || cachedBounds != bounds {
             cachedJPEG = compositor.jpegRepresentation(of: fittedCanvas(image, in: bounds),
@@ -67,7 +77,7 @@ final class InstrumentVideoCanvas {
     }
 
     func fittedImage(_ image: CVPixelBuffer, width: Int, height: Int) throws -> CVPixelBuffer {
-        if bmsOverlay == nil, phoneBatteryOverlay == nil, speedingOverlay == nil, rainOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
+        if bmsOverlay == nil, phoneBatteryOverlay == nil, speedingOverlay == nil, rainOverlay == nil, modeToastOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                          [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
@@ -100,7 +110,8 @@ final class InstrumentVideoCanvas {
     /// speeding share the same position and style). The dialogs are rendered at
     /// 848x480 and scaled to the output bounds; they sit above the BMS card
     /// because they are modal alerts, not status chips. If both fire at once,
-    /// the speeding dialog is composited last so it stays visible.
+    /// the speeding dialog is composited last so it stays visible; the mode
+    /// toast is composited after that so a mode switch stays visible.
     private func compositedPhoneDialog(over canvas: CIImage, in bounds: CGRect) -> CIImage {
         var result = canvas
         if let phoneBatteryOverlay {
@@ -111,6 +122,9 @@ final class InstrumentVideoCanvas {
         }
         if let rainOverlay {
             result = compositeDialog(rainOverlay, over: result, in: bounds, shownAt: rainShownAt)
+        }
+        if let modeToastOverlay {
+            result = compositeDialog(modeToastOverlay, over: result, in: bounds, shownAt: modeToastShownAt)
         }
         return result
     }

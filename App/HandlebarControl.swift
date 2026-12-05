@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）；1.0.60 把其余可能发来的命令也注册上（快进/快退/跳过/停止），1.0.59 实车证明占位没问题但按下还是从未收到，命令可能不是 toggle/play/pause 而是另一种；1.0.60 实车+备忘录测试证明 MPRemoteCommandCenter 这条路死了（全部命令注册了还是从未收到）、按下也不是 HID 键盘按键（备忘录里打不出字），所以 1.0.61 改走双滚：同方向两下、间隔 ≤2 秒 = 确认/返回（用户 2026-12-03 16:03 定的规则），走能用的音量通道，不再等按下命令；1.0.62 窗口 2 秒→1 秒（用户说 2 秒容易误触）、方向调换（双滚上=返回，双滚下=确认，用户要求更符合逻辑），双滚方案实车验证成功；诊断行在 1.0.62 里删掉（双滚已验证成功，诊断用不到了，用户要求删）；1.0.63 加摇一摇切音量模式（用户 2026-12-03 16:43 要求）：导航模式下 0.5 秒内反方向滚一下 = 摇一摇，切到音量模式（滚轮调音量、不导航），3 秒不动自动回导航。
+/// 车把按键控制 CarPlay（1.0.48 起；1.0.50 切歌改用闭包版 addTarget(handler:)；1.0.51 上下对调、弹回只在尽头、接管时占住正在播放位；1.0.52 占位加播放速率/激活会话、定时主动查接管状态；1.0.53 占位时播无声音频 + 置 playback category + 显式 enable 命令；1.0.54 会话改不可混音（照春风 HandlebarRemote），无声音量 0.01；1.0.55 上下调换回来（用户要求）、确认/返回改走音量键双击（错了，1.0.56 撤掉）；1.0.56 撤双击、无声音频改 AVAudioPlayer+静音 WAV（照春风）、定时保活重抢正在播放位；1.0.57 再注册 play/pause 命令；1.0.58 加设置页诊断（上次收到按下/上次滚动/正在播放位/接管状态），不再猜、按实车凭据修；1.0.59 诊断加持久占位记录（上次占住正在播放位+占住时无声播没播）；1.0.60 把其余可能发来的命令也注册上（快进/快退/跳过/停止），1.0.59 实车证明占位没问题但按下还是从未收到，命令可能不是 toggle/play/pause 而是另一种；1.0.60 实车+备忘录测试证明 MPRemoteCommandCenter 这条路死了（全部命令注册了还是从未收到）、按下也不是 HID 键盘按键（备忘录里打不出字），所以 1.0.61 改走双滚：同方向两下、间隔 ≤2 秒 = 确认/返回（用户 2026-12-03 16:03 定的规则），走能用的音量通道，不再等按下命令；1.0.62 窗口 2 秒→1 秒（用户说 2 秒容易误触）、方向调换（双滚上=返回，双滚下=确认，用户要求更符合逻辑），双滚方案实车验证成功；诊断行在 1.0.62 里删掉（双滚已验证成功，诊断用不到了，用户要求删）；1.0.63 加摇一摇切音量模式（用户 2026-12-03 16:43 要求）：导航模式下 0.5 秒内反方向滚一下 = 摇一摇，切到音量模式（滚轮调音量、不导航），3 秒不动自动回导航；1.0.87 切模式时仪表弹窗提醒 + 手机震一下，弹窗 5 秒自动消失（onModeChange 回调；音量模式下滚轮改音量只刷新音量条、不震）。
 ///
 /// 映射（用户 2026-12-03 定，1.0.55 修、1.0.56 撤双击后）：
 ///   滚轮往上滚 = 上，滚轮往下滚 = 下，
@@ -46,6 +46,12 @@ final class HandlebarControl {
     var shouldHandle: () -> Bool = { false }
     /// 按键翻译出的 CarPlay 控制，调用方接到后调 `receiver.press`。
     var onControl: (CarPlayControl) -> Void = { _ in }
+    /// 模式切换回调（1.0.87）：摇一摇切到音量模式、3 秒自动回导航、音量模式下
+    /// 滚轮改音量时都调。参数：是否音量模式、当前音量（0…1）、这次要不要震一下
+    /// （只在真正切模式时震，滚轮改音量只刷新音量条、不震）。
+    var onModeChange: (Bool, Float, Bool) -> Void = { _, _, _ in }
+    /// 当前是否在音量模式（1.0.87，供按键说明弹窗显示实时状态）。只读。
+    var isVolumeModeNow: Bool { isVolumeMode }
 
     private var volumeObservation: NSKeyValueObservation?
     private var lastVolume: Float = 0.5
@@ -349,23 +355,31 @@ final class HandlebarControl {
         lastScrollAt = nil
         lastScrollDirection = 0
         scheduleVolumeModeExit()
+        // 1.0.87：切模式了，通知调用方弹仪表提醒 + 震一下。
+        onModeChange(true, AVAudioSession.sharedInstance().outputVolume, true)
     }
 
     /// 出音量模式（回到导航）：取消倒计时，清掉导航判定状态。
     /// 幂等：已经是导航模式时调也没事。
-    private func exitVolumeMode() {
+    /// 1.0.87：只有 3 秒自动回导航那次才通知（notify=true，切模式了）；
+    /// 接管开始/结束、stop 时的退出只是复位，不通知。
+    private func exitVolumeMode(notify: Bool = false) {
+        let wasVolumeMode = isVolumeMode
         isVolumeMode = false
         volumeModeExitWorkItem?.cancel()
         volumeModeExitWorkItem = nil
         lastScrollAt = nil
         lastScrollDirection = 0
+        if notify, wasVolumeMode {
+            onModeChange(false, AVAudioSession.sharedInstance().outputVolume, true)
+        }
     }
 
     /// 重排音量模式 3 秒自动退出（每滚一下调一次，3 秒不动才回导航）。
     private func scheduleVolumeModeExit() {
         volumeModeExitWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
-            self?.exitVolumeMode()
+            self?.exitVolumeMode(notify: true)
         }
         volumeModeExitWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: workItem)
@@ -390,6 +404,8 @@ final class HandlebarControl {
         // 每滚一下把 3 秒自动退出重排一次；3 秒不动自动回导航模式。
         if isVolumeMode {
             scheduleVolumeModeExit()
+            // 1.0.87：音量变了，刷新仪表提醒上的音量条（不震，只在切模式时震）。
+            onModeChange(true, newVolume, false)
             // 音量是真的在变，别弹回（导航模式才弹回）；也不发导航、不记双滚状态。
             return
         }

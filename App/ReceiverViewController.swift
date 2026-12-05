@@ -2,6 +2,7 @@ import UIKit
 import SwiftUI
 import Combine
 import AVKit
+import AudioToolbox
 import Network
 import NetworkExtension
 import CoreLocation
@@ -665,6 +666,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         handlebarControl.onControl = { [weak self] control in
             self?.receiver.press(control)
         }
+        // 模式切换提醒（1.0.87）：摇一摇切音量 / 3 秒自动回导航 / 音量模式下滚轮改音量时，
+        // 仪表弹模式提醒卡片、手机震一下；弹窗 5 秒自动消失。滚轮改音量只刷新音量条，不震。
+        handlebarControl.onModeChange = { [weak self] isVolume, volume, vibrate in
+            self?.showModeToast(isVolume: isVolume, volume: volume, vibrate: vibrate)
+        }
         handlebarControl.start()
         refreshVideoOutputSummary()
 
@@ -709,26 +715,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         handlebarRow.spacing = 8
         handlebarRow.alignment = .center
         heroStack.addArrangedSubview(handlebarRow)
-        // 按键说明折叠（1.0.64）：平时只留一行“按键说明”，点一下展开/收起，
-        // 说明默认不占地方，界面不挤。展开状态不存，下次打开默认还是折叠的。
+        // 按键说明（1.0.87）：点一下弹按键说明弹窗（照春风的结构：三行实时状态 +
+        // “怎么用”四步），点外面或 ✕ 收回。之前是原地展开小字，改成弹窗后主页不挤了。
         // 1.0.84：改成“连接设置”同款浅蓝整宽按钮（.tinted()），不要箭头了。
         let handlebarDisclosure = UIButton(type: .system)
         handlebarDisclosure.configuration = .tinted()
         handlebarDisclosure.configuration?.title = CWL("按键说明")
-        let handlebarHelp = UILabel()
-        handlebarHelp.text = CWL("只适配了九号部分车型，具体自测。滚轮往上滚=上，往下滚=下；同方向一秒内连滚两下：往上=返回，往下=确认；超过一秒就是正常的上下。快速摇一下（往上滚再往下滚，或往下滚再往上滚）切到音量模式，滚轮就调音量了，3 秒不动自动切回导航。开着时滚轮不再调音量（会弹回原音量），关掉恢复。")
-        handlebarHelp.font = .preferredFont(forTextStyle: .footnote)
-        handlebarHelp.textColor = .secondaryLabel
-        handlebarHelp.numberOfLines = 0
-        handlebarHelp.adjustsFontForContentSizeCategory = true
-        handlebarHelp.isHidden = true
-        handlebarDisclosure.addAction(UIAction { [weak handlebarHelp, weak handlebarDisclosure] _ in
-            guard let help = handlebarHelp, let button = handlebarDisclosure else { return }
-            help.isHidden.toggle()
-            button.accessibilityValue = help.isHidden ? CWL("已折叠") : CWL("已展开")
+        handlebarDisclosure.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let popup = HandlebarHelpViewController(
+                isVolumeMode: self.handlebarControl.isVolumeModeNow,
+                handlebarEnabled: self.handlebarControl.isEnabled)
+            popup.modalPresentationStyle = .overFullScreen
+            popup.modalTransitionStyle = .crossDissolve
+            self.present(popup, animated: true)
         }, for: .touchUpInside)
         heroStack.addArrangedSubview(handlebarDisclosure)
-        heroStack.addArrangedSubview(handlebarHelp)
 
         let browserIcon = UIImageView(image: UIImage(systemName: "globe"))
         browserIcon.tintColor = .systemGreen; browserIcon.contentMode = .scaleAspectFit
@@ -3516,6 +3518,26 @@ extension ReceiverViewController {
         }
     }
 
+    /// 模式切换提醒（1.0.87）：切模式时仪表弹模式卡片 + 手机震一下，弹窗 5 秒自动消失。
+    /// 每次切模式都重算 5 秒；音量模式下滚轮改音量只刷新卡片上的音量条、不震。
+    /// 镜像扩展侧由 Darwin 通知接力（AlertRelay.postModeSwitch），同样 5 秒自动消失。
+    private var modeToastHideWorkItem: DispatchWorkItem?
+    private func showModeToast(isVolume: Bool, volume: Float, vibrate: Bool) {
+        if vibrate {
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        }
+        if let image = ModeToastDialog.render(isVolume: isVolume, volume: volume) {
+            receiver.setModeToastOverlay(image)
+        }
+        AlertRelay.postModeSwitch(isVolume: isVolume, volume: volume)
+        modeToastHideWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.receiver.setModeToastOverlay(nil)
+        }
+        modeToastHideWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: workItem)
+    }
+
     /// 提醒开关（1.0.33）：两个开关默认开，存在 UserDefaults。关掉后对应功能完全不触发。
     /// 电量开关变化要告诉镜像扩展（扩展读不到主 App 的 UserDefaults，靠 Darwin 通知接力）。
     @objc private func alertSettingsChanged() {
@@ -5218,7 +5240,8 @@ final class ThanksViewController: UIViewController {
             (CWL("防官方投屏抢屏：停车时定期重发 0x71，把仪表锁在导航模式"), true),
             (CWL("镜像画质档位：镜像投屏加画质档位（清晰/均衡/流畅），下次开播生效"), true),
             (CWL("下雨提醒：预报有雨时仪表顶部弹横幅（须填高德 Key）"), true),
-            (CWL("仪表 Wi-Fi 自动加入：连上车机蓝牙后自动重试加入仪表 Wi-Fi"), true)
+            (CWL("仪表 Wi-Fi 自动加入：连上车机蓝牙后自动重试加入仪表 Wi-Fi"), true),
+            (CWL("车把模式提醒：切音量/导航模式时仪表弹窗提醒并震一下，5 秒自动消失"), true)
         ]
         // 每条圆点 + 文字各占一行横排，文字换行后第二行自然对齐到文字起首（圆点后面），不用悬挂缩进。
         let bulletStack = UIStackView()
@@ -5333,5 +5356,200 @@ final class ThanksViewController: UIViewController {
     @objc private func dismissPopup() {
         if neverRemind { UserDefaults.standard.set(true, forKey: "thanksPopupNeverShow") }
         dismiss(animated: true)
+    }
+}
+
+/// 按键说明弹窗（1.0.87）：点主页“按键说明”弹出，照春风的结构——三行实时状态
+/// （当前模式 / 进入方式 / 车把开关）+“怎么用”四步 + 底部小字。点外面或 ✕ 收回。
+/// 与 ThanksViewController 同款：overFullScreen + crossDissolve，半透明遮罩 + 圆角卡片。
+final class HandlebarHelpViewController: UIViewController {
+    private let isVolumeMode: Bool
+    private let handlebarEnabled: Bool
+
+    init(isVolumeMode: Bool, handlebarEnabled: Bool) {
+        self.isVolumeMode = isVolumeMode
+        self.handlebarEnabled = handlebarEnabled
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(dismissSelf))
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+
+        let card = UIView()
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 24
+        card.layer.cornerCurve = .continuous
+        card.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(card)
+
+        // 标题行：左边留一个与 ✕ 同宽的占位，标题视觉上居中。
+        let titleLabel = UILabel()
+        titleLabel.text = CWL("按键说明")
+        titleLabel.font = .systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textAlignment = .center
+        let titleSpacer = UIView()
+        titleSpacer.translatesAutoresizingMaskIntoConstraints = false
+        titleSpacer.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        let closeButton = UIButton(type: .system)
+        closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
+        closeButton.tintColor = .secondaryLabel
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        closeButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        closeButton.addTarget(self, action: #selector(dismissSelf), for: .touchUpInside)
+        let headerRow = UIStackView(arrangedSubviews: [titleSpacer, titleLabel, closeButton])
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+
+        // 实时状态（灰底框，三行）。
+        let statusBox = UIView()
+        statusBox.backgroundColor = .secondarySystemBackground
+        statusBox.layer.cornerRadius = 12
+        statusBox.layer.cornerCurve = .continuous
+        let statusStack = UIStackView()
+        statusStack.axis = .vertical
+        statusStack.spacing = 10
+        statusStack.translatesAutoresizingMaskIntoConstraints = false
+        statusBox.addSubview(statusStack)
+        NSLayoutConstraint.activate([
+            statusStack.topAnchor.constraint(equalTo: statusBox.topAnchor, constant: 12),
+            statusStack.bottomAnchor.constraint(equalTo: statusBox.bottomAnchor, constant: -12),
+            statusStack.leadingAnchor.constraint(equalTo: statusBox.leadingAnchor, constant: 12),
+            statusStack.trailingAnchor.constraint(equalTo: statusBox.trailingAnchor, constant: -12)
+        ])
+        let modeIcon = isVolumeMode ? "speaker.wave.2.fill" : "hand.point.up.left.fill"
+        let modeColor: UIColor = isVolumeMode ? .systemBlue : .systemGreen
+        statusStack.addArrangedSubview(statusRow(icon: modeIcon, color: modeColor,
+            title: CWL("当前模式"), value: isVolumeMode ? CWL("音量模式") : CWL("导航模式")))
+        statusStack.addArrangedSubview(statusRow(icon: "arrow.left.and.right", color: .systemOrange,
+            title: CWL("进入方式"), value: CWL("摇一摇")))
+        statusStack.addArrangedSubview(statusRow(icon: "steeringwheel", color: handlebarEnabled ? .systemGreen : .systemGray,
+            title: CWL("车把开关"), value: handlebarEnabled ? CWL("已开启") : CWL("已关闭")))
+
+        // “怎么用”四步。
+        let howLabel = UILabel()
+        howLabel.text = CWL("怎么用")
+        howLabel.font = .systemFont(ofSize: 17, weight: .bold)
+        let stepsStack = UIStackView()
+        stepsStack.axis = .vertical
+        stepsStack.spacing = 12
+        stepsStack.addArrangedSubview(stepRow(number: 1, title: CWL("默认导航模式"),
+            body: CWL("滚轮上下移焦点；同方向 1 秒内连滚两下，往上=返回，往下=确认。")))
+        stepsStack.addArrangedSubview(stepRow(number: 2, title: CWL("切音量模式"),
+            body: CWL("快速反方向滚一下（摇一摇），仪表弹窗提醒，手机震一下。")))
+        stepsStack.addArrangedSubview(stepRow(number: 3, title: CWL("音量模式"),
+            body: CWL("滚轮调音量；3 秒不动自动回导航，每滚重排 3 秒；再摇一下立即回来。")))
+        stepsStack.addArrangedSubview(stepRow(number: 4, title: CWL("连移多格"),
+            body: CWL("每两滚之间隔 1 秒以上，不然第二滚会被当成确认/返回。")))
+
+        // 底部小字。
+        let footnoteLabel = UILabel()
+        footnoteLabel.text = CWL("只适配了九号部分车型，具体自测。来电按一下滚轮接听/挂断是九号自带功能。")
+        footnoteLabel.font = .preferredFont(forTextStyle: .footnote)
+        footnoteLabel.textColor = .secondaryLabel
+        footnoteLabel.numberOfLines = 0
+
+        let doneButton = UIButton(type: .system)
+        doneButton.configuration = .filled()
+        doneButton.setTitle(CWL("知道了"), for: .normal)
+        doneButton.addTarget(self, action: #selector(dismissSelf), for: .touchUpInside)
+
+        let contentStack = UIStackView(arrangedSubviews: [headerRow, statusBox, howLabel, stepsStack, footnoteLabel, doneButton])
+        contentStack.axis = .vertical
+        contentStack.spacing = 16
+        contentStack.alignment = .fill
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let scrollView = UIScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(contentStack)
+        card.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+            scrollView.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
+            scrollView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
+            scrollView.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
+            scrollView.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -64),
+            card.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.82),
+            doneButton.heightAnchor.constraint(equalToConstant: 50)
+        ])
+    }
+
+    /// 状态行：图标 + 标题 + 右侧值。
+    private func statusRow(icon: String, color: UIColor, title: String, value: String) -> UIStackView {
+        let imageView = UIImageView(image: UIImage(systemName: icon))
+        imageView.tintColor = color
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .preferredFont(forTextStyle: .subheadline)
+        titleLabel.textColor = .secondaryLabel
+        let spacer = UIView()
+        let valueLabel = UILabel()
+        valueLabel.text = value
+        valueLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        let row = UIStackView(arrangedSubviews: [imageView, titleLabel, spacer, valueLabel])
+        row.axis = .horizontal
+        row.spacing = 8
+        row.alignment = .center
+        return row
+    }
+
+    /// 步骤行：蓝色数字圆 + 标题/正文两行。
+    private func stepRow(number: Int, title: String, body: String) -> UIStackView {
+        let badge = UILabel()
+        badge.text = "\(number)"
+        badge.textColor = .white
+        badge.backgroundColor = .systemBlue
+        badge.font = .systemFont(ofSize: 15, weight: .bold)
+        badge.textAlignment = .center
+        badge.layer.cornerRadius = 14
+        badge.layer.masksToBounds = true
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        badge.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        let bodyLabel = UILabel()
+        bodyLabel.text = body
+        bodyLabel.font = .preferredFont(forTextStyle: .subheadline)
+        bodyLabel.textColor = .secondaryLabel
+        bodyLabel.numberOfLines = 0
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, bodyLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 2
+        let row = UIStackView(arrangedSubviews: [badge, textStack])
+        row.axis = .horizontal
+        row.spacing = 12
+        row.alignment = .top
+        return row
+    }
+
+    @objc private func dismissSelf() {
+        dismiss(animated: true)
+    }
+}
+
+extension HandlebarHelpViewController: UIGestureRecognizerDelegate {
+    /// 只有点到卡片外面的遮罩才收回，点卡片里面不收。
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        touch.view == view
     }
 }

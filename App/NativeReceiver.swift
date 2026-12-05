@@ -368,6 +368,21 @@ final class NativeReceiver {
         }
     }
 
+    /// Mode toast overlay (1.0.87). Same pattern as the speeding dialog,
+    /// gated on ninebotCasting. Vibration happens once in
+    /// ReceiverViewController.showModeToast, not here, so a mode switch
+    /// vibrates exactly once.
+    func setModeToastOverlay(_ image: CGImage?) {
+        queue.async { [weak self] in
+            guard let self, self.ninebotCasting else { return }
+            if let image {
+                self.ninebot.setModeToastOverlay(image)
+            } else {
+                self.ninebot.setModeToastOverlay(nil)
+            }
+        }
+    }
+
     /// Rain banner overlay (1.0.70). Same pattern as the speeding dialog,
     /// but no ninebotCasting gate: NinebotOutput stores the image and applies
     /// it when the session starts, so a weather check that fires before
@@ -472,6 +487,7 @@ final class NativeReceiver {
         ninebot.setPhoneBatteryOverlay(nil)
         speedingDialogShown = false
         ninebot.setSpeedingOverlay(nil)
+        ninebot.setModeToastOverlay(nil)
         motorcycle.stop()
         motorcyclePXC.stop()
         cfmoto5.stop()

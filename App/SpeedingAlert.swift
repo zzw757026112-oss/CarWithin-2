@@ -49,6 +49,17 @@ enum AlertRelay {
     static func postRainShow(weather: String) { post("\(rainPrefix).show.\(weather)") }
     /// 雨停/预报无雨：让扩展侧隐藏横幅。
     static func postRainClear() { post("\(rainPrefix).clear") }
+
+    static let modePrefix = "com.hanlinzhou.carwithin.mode"
+    /// 车把模式切换提醒（1.0.87）：...mode.volume.<音量 0–100> 或 ...mode.nav。
+    /// 音量模式带当前音量（扩展侧画音量条用），导航模式不带。
+    static func postModeSwitch(isVolume: Bool, volume: Float) {
+        if isVolume {
+            post("\(modePrefix).volume.\(Int((volume * 100).rounded()))")
+        } else {
+            post("\(modePrefix).nav")
+        }
+    }
 }
 
 /// 超速弹窗：与手机低电量提醒同一套形式（全帧 848×480、居中卡片、5 秒自动消失），
@@ -111,7 +122,65 @@ enum SpeedingDialog {
     }
 }
 
-/// 超速状态机：与 PhoneBatteryMonitor 不同——不自动消失。
+/// 车把模式切换提醒（1.0.87）：与超速弹窗同一套形式（全帧 848×480、居中卡片），
+/// 只是卡片更宽（520×128，副标题 + 音量条才放得下）、颜色按模式分（音量蓝 / 导航绿）。
+/// 位置与超速弹窗一致：中心 (424,350)，x=164–684、y=286–414，入场动效共用同一套。
+enum ModeToastDialog {
+    static let frameSize = CGSize(width: 848, height: 480)
+
+    static func render(isVolume: Bool, volume: Float) -> CGImage? {
+        let size = frameSize
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let theme: UIColor = isVolume ? .systemBlue : .systemGreen
+            let card = CGRect(x: 164, y: 286, width: 520, height: 128)
+            UIColor.black.withAlphaComponent(0.92).setFill()
+            UIBezierPath(roundedRect: card, cornerRadius: 20).fill()
+            // 左侧主题色竖条（10 宽）。
+            theme.setFill()
+            UIBezierPath(roundedRect: CGRect(x: card.minX, y: card.minY, width: 10, height: card.height), cornerRadius: 5).fill()
+            // 圆形徽标 + 白色 SF Symbol。
+            let badge = CGRect(x: 196, y: 318, width: 64, height: 64)
+            theme.setFill()
+            UIBezierPath(ovalIn: badge).fill()
+            let symbolName = isVolume ? "speaker.wave.2.fill" : "hand.point.up.left.fill"
+            if let symbol = UIImage(systemName: symbolName)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+                symbol.draw(in: badge.insetBy(dx: 14, dy: 14))
+            }
+            // 第一行：模式名。
+            let titleFont = UIFont.systemFont(ofSize: 34, weight: .bold)
+            let title = isVolume ? CWL("音量模式") : CWL("导航模式")
+            (title as NSString).draw(in: CGRect(x: 284, y: 306, width: 380, height: 44),
+                withAttributes: [.font: titleFont, .foregroundColor: UIColor.white,
+                                 .paragraphStyle: leftParagraph()])
+            // 第二行：说明。
+            let hintFont = UIFont.systemFont(ofSize: 24, weight: .regular)
+            let hint = isVolume ? CWL("滚轮调音量 · 3 秒后自动回导航") : CWL("滚轮控制 CarPlay")
+            (hint as NSString).draw(in: CGRect(x: 284, y: 354, width: 380, height: 32),
+                withAttributes: [.font: hintFont, .foregroundColor: UIColor.lightGray,
+                                 .paragraphStyle: leftParagraph()])
+            // 音量模式：底部音量条。
+            if isVolume {
+                let bar = CGRect(x: 284, y: 392, width: 356, height: 10)
+                UIColor.white.withAlphaComponent(0.25).setFill()
+                UIBezierPath(roundedRect: bar, cornerRadius: 5).fill()
+                let fillWidth = bar.width * CGFloat(min(1, max(0, volume)))
+                if fillWidth > 0 {
+                    theme.setFill()
+                    UIBezierPath(roundedRect: CGRect(x: bar.minX, y: bar.minY, width: fillWidth, height: bar.height), cornerRadius: 5).fill()
+                }
+            }
+        }.cgImage
+    }
+
+    private static func leftParagraph() -> NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        paragraph.lineBreakMode = .byTruncatingTail
+        return paragraph
+    }
+}
 /// 车速首次超过限速时触发一次（弹窗 + 震一下），超速期间一直亮着；不反复弹；
 /// 车速回落到限速以下才隐藏并重新武装，下次超速再弹。开关关掉时不触发。
 /// 触发与清除同时经 AlertRelay 发 Darwin 通知给镜像扩展。
